@@ -295,8 +295,11 @@ def post_review(results: list[Result], meta: dict, docs: str) -> bool:
     for review in api('GET', f'/repos/{repo}/pulls/{number}/reviews?per_page=100') or []:
         body = review.get('body') or ''
         if MARKER in body and OUTDATED not in body:
-            api('PUT', f'/repos/{repo}/pulls/{number}/reviews/{review["id"]}',
-                {'body': f'{MARKER}{OUTDATED} Replaced by a newer quality gate run.'})
+            api(
+                'PUT',
+                f'/repos/{repo}/pulls/{number}/reviews/{review["id"]}',
+                {'body': f'{MARKER}{OUTDATED} Replaced by a newer quality gate run.'},
+            )
     inline = [r for r in results if r.comment_line][:MAX_INLINE]
     if not inline:
         return True

@@ -20,6 +20,7 @@ from quality_gate.common import (
     is_ignored,
     load_config,
     run,
+    ts_roots,
     write_findings,
     write_notes,
 )
@@ -351,27 +352,20 @@ def run_depcruise(root: str, config: dict) -> tuple[list[Finding], list[str]]:
 def main() -> None:
     """Run every TypeScript/React check on the changed files."""
     config = load_config()
-    root = config['paths']['ts_root']
-    files = [
-        f
-        for f in filter_ext(changed_files(), TS_EXT, config)
-        if root in ('.', '') or f.startswith(root.rstrip('/') + '/')
-    ]
     findings: list[Finding] = []
     notes: list[str] = []
-    if not files:
-        write_findings(findings, 'typescript')
-        return
-    notes += install_project(root)
-    findings += run_eslint(root, files, config)
-    findings += run_tsc(root)
-    findings += run_prettier(root, files, config)
-    found, extra = run_knip(root)
-    findings += found
-    notes += extra
-    found, extra = run_depcruise(root, config)
-    findings += found
-    notes += extra
+    for root, files in ts_roots(config, filter_ext(changed_files(), TS_EXT, config)).items():
+        print(f'[typescript] package root `{root}`: {len(files)} changed file(s)')
+        notes += install_project(root)
+        findings += run_eslint(root, files, config)
+        findings += run_tsc(root)
+        findings += run_prettier(root, files, config)
+        found, extra = run_knip(root)
+        findings += found
+        notes += extra
+        found, extra = run_depcruise(root, config)
+        findings += found
+        notes += extra
     write_findings(findings, 'typescript')
     write_notes(notes, 'typescript')
 

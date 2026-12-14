@@ -43,7 +43,9 @@ Then in the project:
 
 1. Add the secret `GEMINI_KEY` (Settings → Secrets and variables → Actions) for the AI review.
 2. Settings → Actions → General: allow all actions; workflow permissions *read and write*.
-3. Optional: a `quality-gate.yml` at the repo root to change paths or thresholds (see below).
+3. Optional: a `quality-gate.yml` at the repo root to tune thresholds or switch on enforcement (see below).
+   No paths are needed: the gate detects Python packages and tests, every `package.json` (monorepos too)
+   and the top-most `CMakeLists.txt` by itself.
 4. After two weeks in shadow mode, set `enforce: true` and require the **gate / decision** check in
    Settings → Branches.
 
@@ -87,11 +89,12 @@ flowchart TD
 [code quality guide](docs/code-quality.md). Tool configs (ruff, clang-tidy, ESLint, Prettier, clang-format,
 Semgrep) are **generated from that file at run time**, so thresholds are never repeated.
 
-A project overrides only what it needs in its own `quality-gate.yml`:
+A project overrides only what it needs in its own `quality-gate.yml`. Paths are optional; set them only
+if auto-detection guesses wrong:
 
 ```yaml
 enforce: true
-paths:
+paths:                  # optional, default: auto
   ts_root: web          # folder with package.json
   cpp_root: cpp         # folder with CMakeLists.txt
 rules:

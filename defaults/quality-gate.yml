@@ -21,14 +21,18 @@ style:
   cpp_class_case: CamelCase
   cpp_std: c++20
 
-# Where things live. Paths are relative to the repo root.
+# Where things live. `auto` detects the layout; set explicit paths (relative to the repo root) to override.
+#   python_source: src/ if it exists, else the repo root
+#   python_tests:  every tests/ or test/ folder (pytest also discovers test_*.py anywhere)
+#   ts_root:       the nearest package.json above each changed file (works for monorepos)
+#   cpp_root:      the top-most folder with a CMakeLists.txt (else a compile database is generated)
 paths:
-  python_source: [src]
-  python_tests: [tests]
-  ts_root: .                     # folder that contains package.json
-  cpp_root: .                    # folder that contains CMakeLists.txt
+  python_source: auto
+  python_tests: auto
+  ts_root: auto
+  cpp_root: auto
   test_patterns: ['tests/', 'test/', '__tests__/', '.test.', '.spec.', '_test.', 'test_']
-  ignore: ['node_modules/', 'build/', 'dist/', '.venv/', 'third_party/', 'vendor/']
+  ignore: ['node_modules/', 'build/', 'dist/', '.venv/', 'venv/', 'third_party/', 'vendor/', '.qg/', 'qg-build/', '.git/']
 
 # Override labels a maintainer can add to a PR.
 labels:

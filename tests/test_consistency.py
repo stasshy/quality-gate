@@ -46,11 +46,18 @@ def test_semgrep_rule_ids_map_to_catalog_rules():
 
 
 def test_messages_are_not_cut_by_yaml_comments():
-    rules = yaml.safe_load((DEFAULTS_DIR / 'semgrep' / 'rules.yml').read_text().replace('__VAGUE_NAMES__', "'x'"))
+    rules = yaml.safe_load(
+        (DEFAULTS_DIR / 'semgrep' / 'rules.yml').read_text().replace('__VAGUE_NAMES__', "'x'")
+    )
     for rule in rules['rules']:
         assert rule['message'].rstrip().endswith('.'), rule['id']
     for rule, info in META.items():
-        for text in (info['what'], info['why'], info['fix'], *(info.get('fix_by_code') or {}).values()):
+        for text in (
+            info['what'],
+            info['why'],
+            info['fix'],
+            *(info.get('fix_by_code') or {}).values(),
+        ):
             assert text.rstrip().endswith(('.', ')')), (rule, text)
 
 

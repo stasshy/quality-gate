@@ -86,36 +86,37 @@ def run_pip_audit(files: list[str]) -> tuple[list[Finding], list[str]]:
 
 
 def run_npm_audit(files: list[str], config: dict) -> tuple[list[Finding], list[str]]:
-    """Known vulnerabilities in the npm dependency tree when package files changed."""
-    root = config['paths']['ts_root']
-    lock = Path(root, 'package-lock.json')
-    if (
-        not any(Path(f).name in ('package.json', 'package-lock.json') for f in files)
-        or not lock.exists()
-    ):
-        return [], []
-    result = run(['npm', 'audit', '--json', '--package-lock-only'], cwd=root)
-    try:
-        data = json.loads(result.stdout or '{}')
-    except json.JSONDecodeError:
-        return [], [f'npm audit failed: {result.stderr.strip()[:200]}']
-    findings = []
-    for name, vuln in (data.get('vulnerabilities') or {}).items():
-        if not vuln.get('isDirect'):
+    """Known vulnerabilities in the npm dependency tree of every package whose manifest changed."""
+    names = ('package.json', 'package-lock.json')
+    roots = sorted({str(Path(f).parent) for f in files if Path(f).name in names})
+    findings, notes = [], []
+    for root in roots:
+        lock = Path(root, 'package-lock.json')
+        if not lock.exists():
             continue
-        findings.append(
-            Finding(
-                rule='vulnerable-dependency',
-                tool='npm audit',
-                code='npm-audit',
-                file=os.path.relpath(lock),
-                line=1,
-                scope='file',
-                level=(vuln.get('severity') or 'unknown').lower(),
-                message=f'`{name}` ({vuln.get("range", "")}) has a {vuln.get("severity")} vulnerability.',
+        result = run(['npm', 'audit', '--json', '--package-lock-only'], cwd=root)
+        try:
+            data = json.loads(result.stdout or '{}')
+        except json.JSONDecodeError:
+            notes.append(f'npm audit failed in {root}: {result.stderr.strip()[:200]}')
+            continue
+        for name, vuln in (data.get('vulnerabilities') or {}).items():
+            if not vuln.get('isDirect'):
+                continue
+            severity = (vuln.get('severity') or 'unknown').lower()
+            findings.append(
+                Finding(
+                    rule='vulnerable-dependency',
+                    tool='npm audit',
+                    code='npm-audit',
+                    file=os.path.relpath(lock),
+                    line=1,
+                    scope='file',
+                    level=severity,
+                    message=f'`{name}` ({vuln.get("range", "")}) has a {severity} vulnerability.',
+                )
             )
-        )
-    return findings, []
+    return findings, notes
 
 
 def main() -> None:

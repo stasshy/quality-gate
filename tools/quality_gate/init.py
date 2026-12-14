@@ -23,11 +23,12 @@ STARTER = """# Project settings for the shared quality gate (stasshy/quality-gat
 
 enforce: false   # shadow mode first: everything reports, nothing blocks. Switch to true after tuning.
 
-paths:
-  python_source: [src]
-  python_tests: [tests]
-  ts_root: .       # folder that contains package.json
-  cpp_root: .      # folder that contains CMakeLists.txt
+# Paths are detected automatically (Python packages, tests, package.json, CMakeLists.txt).
+# Set them only if detection guesses wrong:
+# paths:
+#   python_source: [src]
+#   ts_root: web
+#   cpp_root: cpp
 
 # rules:
 #   function-length: {warn: 60, block: 120}

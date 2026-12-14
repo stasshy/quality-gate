@@ -8,14 +8,18 @@ from pathlib import Path
 from quality_gate.common import Finding
 
 
-def module_map(sources: list[str]) -> dict[str, Path]:
+def module_map(sources: list[str], ignore: list[str] | None = None) -> dict[str, Path]:
     """Return {dotted module name: file} for every .py file under the source folders."""
     modules = {}
+    skip = [f'/{p}' for p in (ignore or [])]
     for src in sources:
         root = Path(src)
         if not root.is_dir():
             continue
         for path in root.rglob('*.py'):
+            rel = '/' + path.as_posix().removeprefix('./')
+            if any(s in rel for s in skip) or any(part.startswith('.') for part in path.parts[:-1]):
+                continue
             parts = list(path.relative_to(root).with_suffix('').parts)
             if parts[-1] == '__init__':
                 parts = parts[:-1]
@@ -86,7 +90,7 @@ def strongly_connected(graph: dict[str, set[str]]) -> list[list[str]]:
 
 def find_cycles(config: dict, changed: list[str]) -> list[Finding]:
     """Report import cycles that include at least one changed file."""
-    modules = module_map(config['paths']['python_source'])
+    modules = module_map(config['paths']['python_source'], config['paths']['ignore'])
     graph = {name: imports_of(path, name, modules) for name, path in modules.items()}
     changed_set = {str(Path(p)) for p in changed}
     findings = []

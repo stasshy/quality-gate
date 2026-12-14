@@ -287,9 +287,9 @@ def _module_file(module: str, config: dict) -> str | None:
 
 def run_coverage(config: dict) -> tuple[list[Finding], list[str]]:
     """Run tests with coverage and report the share of changed lines covered (diff-cover)."""
-    tests = [t for t in config['paths']['python_tests'] if Path(t).is_dir()]
-    if not tests:
-        return [], ['coverage: no test folder found, skipped']
+    tests = [
+        t for t in config['paths']['python_tests'] if Path(t).is_dir()
+    ]  # empty: pytest discovers
     sources = [s for s in config['paths']['python_source'] if Path(s).is_dir()] or ['.']
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(sources))
     cov = [f'--cov={s}' for s in sources]
@@ -311,8 +311,8 @@ def run_coverage(config: dict) -> tuple[list[Finding], list[str]]:
                 message='Python tests failed. See the Python job log for details.',
             )
         )
-    if not Path('qg-coverage.xml').exists():
-        return findings, ['coverage: pytest produced no coverage report, skipped']
+    if result.returncode == 5 or not Path('qg-coverage.xml').exists():
+        return findings, ['coverage: no Python tests found, skipped']
     report = Path(tempfile.mkdtemp()) / 'diff-cover.json'
     subprocess.run(
         [

@@ -124,12 +124,83 @@ def deep_merge(base: dict, override: dict) -> dict:
 
 
 def load_config(project_file: str | Path = 'quality-gate.yml') -> dict:
-    """Load the default catalog merged with the project's quality-gate.yml, if it exists."""
+    """Load the default catalog merged with the project's quality-gate.yml, with `auto` paths resolved."""
     config = yaml.safe_load((DEFAULTS_DIR / 'quality-gate.yml').read_text())
     path = Path(project_file)
     if path.exists():
         config = deep_merge(config, yaml.safe_load(path.read_text()) or {})
+    resolve_paths(config)
     return config
+
+
+MAX_SCAN_DEPTH = 4
+
+
+def project_dirs(config: dict, name: str, max_depth: int = MAX_SCAN_DEPTH) -> list[Path]:
+    """Find folders containing `name` (a file or folder), shallowest first, skipping ignored folders."""
+    found = []
+    for path in sorted(Path('.').rglob(name), key=lambda p: (len(p.parts), str(p))):
+        rel = path.as_posix()
+        if (
+            len(path.parts) > max_depth + 1
+            or is_ignored(rel, config)
+            or any(part.startswith('.') and part not in ('.', '..') for part in path.parts[:-1])
+        ):
+            continue
+        found.append(path)
+    return found
+
+
+def resolve_paths(config: dict) -> None:
+    """Replace `auto` paths with what the repository layout shows."""
+    paths = config['paths']
+    if paths.get('python_source') == 'auto':
+        paths['python_source'] = ['src'] if Path('src').is_dir() else python_roots(config)
+    if paths.get('python_tests') == 'auto':
+        dirs = [
+            p for p in project_dirs(config, 'tests') + project_dirs(config, 'test') if p.is_dir()
+        ]
+        paths['python_tests'] = sorted({p.as_posix() for p in dirs})
+    if paths.get('cpp_root') == 'auto':
+        cmake = project_dirs(config, 'CMakeLists.txt')
+        paths['cpp_root'] = cmake[0].parent.as_posix() if cmake else '.'
+
+
+def python_roots(config: dict) -> list[str]:
+    """Folders that contain top-level Python packages (e.g. services/billing for services/billing/billing/)."""
+    roots = set()
+    for init in project_dirs(config, '__init__.py', max_depth=MAX_SCAN_DEPTH + 1):
+        package = init.parent
+        if package.name in ('tests', 'test') or (package.parent / '__init__.py').exists():
+            continue
+        roots.add(package.parent.as_posix())
+    return sorted(roots) or ['.']
+
+
+def nearest_root(path: str, marker: str) -> str:
+    """The closest folder above `path` (up to the repo root) that contains `marker`, else '.'."""
+    folder = Path(path).parent
+    while True:
+        if (folder / marker).exists():
+            return folder.as_posix()
+        if folder == Path('.') or folder == folder.parent:
+            return '.'
+        folder = folder.parent
+
+
+def ts_roots(config: dict, files: list[str]) -> dict[str, list[str]]:
+    """Group changed TypeScript files by their package root ({root: [files]})."""
+    configured = config['paths'].get('ts_root', 'auto')
+    groups: dict[str, list[str]] = {}
+    for path in files:
+        if configured != 'auto':
+            root = configured
+            if root not in ('.', '') and not path.startswith(root.rstrip('/') + '/'):
+                continue
+        else:
+            root = nearest_root(path, 'package.json')
+        groups.setdefault(root, []).append(path)
+    return groups
 
 
 def load_meta() -> dict:
@@ -205,6 +276,7 @@ def changed_lines(base: str | None = None) -> dict[str, set[int]]:
 
 def is_ignored(path: str, config: dict) -> bool:
     """Return True if a path is in an ignored folder (node_modules, build, ...)."""
+    path = path[2:] if path.startswith('./') else path
     return any(part in f'/{path}' for part in (f'/{p}' for p in config['paths']['ignore']))
 
 
