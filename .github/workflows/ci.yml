@@ -30,3 +30,10 @@ jobs:
           curl -sSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
             | tar xz actionlint
           ./actionlint .github/workflows/*.yml templates/caller-workflow.yml
+      - name: Lint and test the installer
+        run: |
+          pip install shellcheck-py==0.11.0.1
+          shellcheck install.sh
+          tmp=$(mktemp -d) && cd "$tmp" && git init -q -b main && git remote add origin https://github.com/o/r.git
+          bash "$GITHUB_WORKSPACE/install.sh" --yes
+          "$GITHUB_WORKSPACE/actionlint" .github/workflows/quality-gate.yml

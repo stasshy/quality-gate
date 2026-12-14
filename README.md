@@ -8,46 +8,35 @@ Any repository uses it with one small workflow file. Nothing else is copied.
 
 ## Use it in a project
 
-**Option A: one command** (also writes the teaching files):
+In the project's folder, run:
 
 ```bash
-git clone https://github.com/stasshy/quality-gate /tmp/quality-gate
-pip install pyyaml
-PYTHONPATH=/tmp/quality-gate/tools python -m quality_gate.init /path/to/your/project
+curl -fsSL https://raw.githubusercontent.com/stasshy/quality-gate/v1/install.sh | bash
 ```
 
-**Option B: by hand**, add `.github/workflows/quality-gate.yml`:
+Then commit the new file and open a PR. That's it.
 
-```yaml
-name: Quality gate
-on:
-  pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
-  issue_comment:
-    types: [created]
-permissions:
-  contents: read
-  pull-requests: write
-  issues: write
-jobs:
-  gate:
-    uses: stasshy/quality-gate/.github/workflows/gate.yml@v1
-    with:
-      gate-ref: v1
-    secrets:
-      AI_API_KEY: ${{ secrets.GEMINI_KEY }}
-```
+The script writes `.github/workflows/quality-gate.yml` (with your real main-branch name), and, if the
+[GitHub CLI](https://cli.github.com) is installed and logged in, it also saves your AI key as the
+`GEMINI_KEY` secret and lets workflows comment on PRs. Without the CLI it prints the two settings links to
+click instead.
 
-Then in the project:
+Options (add `-s --` after `bash`, e.g. `| bash -s -- --enforce`):
 
-1. Add the secret `GEMINI_KEY` (Settings → Secrets and variables → Actions) for the AI review.
-2. Settings → Actions → General: allow all actions; workflow permissions *read and write*.
-3. Optional: a `quality-gate.yml` at the repo root to tune thresholds or switch on enforcement (see below).
-   No paths are needed: the gate detects Python packages and tests, every `package.json` (monorepos too)
-   and the top-most `CMakeLists.txt` by itself.
-4. After two weeks in shadow mode, set `enforce: true` and require the **gate / decision** check in
-   Settings → Branches.
+| Option | Effect |
+| --- | --- |
+| `--enforce` | Block merges on Block findings right away (default: shadow mode, report only) |
+| `--no-ai` | No AI review, no key needed |
+| `--branch NAME` | Branch that PRs target, if not the default branch |
+| `--yes` | Ask no questions |
+
+Prefer to do it by hand? Copy [`templates/caller-workflow.yml`](templates/caller-workflow.yml) to
+`.github/workflows/quality-gate.yml`, add the `GEMINI_KEY` secret, and set Settings → Actions → General →
+Workflow permissions to *Read and write*.
+
+The gate starts in **shadow mode**: every finding is reported and nothing is blocked. After about two weeks
+of tuning, set `enforce: true` in `quality-gate.yml` and require the **gate / decision** check in
+Settings → Branches. Paths are detected automatically; `quality-gate.yml` is only for tuning.
 
 ## How it works
 
@@ -160,7 +149,8 @@ project can replace the rules with `.github/quality-gate/ai-rules.md`.
 | `tools/quality_gate/` | One runner per job, `classify.py`, `init.py`, `teaching.py` |
 | `node/` | Pinned ESLint/Prettier/knip/dependency-cruiser/jscpd and the ESLint config |
 | `docs/code-quality.md` | Generated guide, one section per rule |
-| `templates/caller-workflow.yml` | The file projects add |
+| `install.sh` | One-line installer for projects |
+| `templates/caller-workflow.yml` | The file projects add (the installer writes it) |
 | `tests/` | Unit tests (`python -m pytest tests`) |
 
 ## Releasing a change

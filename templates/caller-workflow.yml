@@ -6,7 +6,7 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
-  issue_comment:          # lets you type /review, /improve, /describe or /ask on a PR
+  issue_comment:          # type /review, /improve, /describe or /ask on a PR
     types: [created]
 
 permissions:
