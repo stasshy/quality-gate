@@ -52,6 +52,18 @@ on:
         description: Model name in PR-Agent/LiteLLM format.
         type: string
         default: gemini/gemini-3.8-flash
+      ai-fallback-models:
+        description: JSON list of models to try if the main one is unavailable, e.g. '["gemini/gemini-3.8-flash-lite"]'.
+        type: string
+        default: '[]'
+      ai-auto-describe:
+        description: Let PR-Agent write the PR description automatically (one extra AI request per PR).
+        type: boolean
+        default: false
+      ai-auto-improve:
+        description: Post one-click code suggestions automatically.
+        type: boolean
+        default: true
       license-deny:
         description: Licenses that fail the dependency review.
         type: string
@@ -384,12 +396,14 @@ jobs:
             echo 'QG_EOF'
           } >> "$GITHUB_OUTPUT"
       - name: PR-Agent
+        id: pragent
         if: steps.key.outputs.present == 'true'
+        continue-on-error: true   # advisory layer: a busy AI provider must not turn the PR red
         uses: the-pr-agent/pr-agent@main
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           config.model: ${{ inputs.ai-model }}
-          config.fallback_models: '[]'
+          config.fallback_models: ${{ inputs.ai-fallback-models }}
           config.custom_model_max_tokens: '200000'
           GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ inputs.ai-provider == 'gemini' && secrets.AI_API_KEY || '' }}
           ANTHROPIC.KEY: ${{ inputs.ai-provider == 'anthropic' && secrets.AI_API_KEY || '' }}
@@ -401,9 +415,18 @@ jobs:
             Suggest fixes for the semantic rules (clear names, splitting functions, reusing existing helpers,
             moving I/O out of domain code). Do not suggest formatting changes; formatters handle those.
           github_action_config.auto_review: 'true'
-          github_action_config.auto_describe: 'true'
-          github_action_config.auto_improve: 'true'
+          github_action_config.auto_describe: ${{ inputs.ai-auto-describe }}
+          github_action_config.auto_improve: ${{ inputs.ai-auto-improve }}
           github_action_config.pr_actions: '["opened", "reopened", "ready_for_review", "synchronize"]'
+      - name: Report if the AI was unavailable
+        if: steps.pragent.outcome == 'failure'
+        run: |
+          echo "::warning title=AI review::The AI provider did not answer (busy, rate limit or wrong key). See the PR-Agent step log. Comment /review on the PR to retry."
+          {
+            echo "### AI review unavailable"
+            echo "The AI provider did not answer (busy, rate limit or wrong key). The quality gate decision is not affected."
+            echo "Comment \`/review\` on the PR to retry."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   decision:
     name: decision

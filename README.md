@@ -115,7 +115,8 @@ are ignored and the summary says why. Developers react 👎 on a comment they di
 
 PR-Agent runs on every PR with the semantic rules in [`defaults/ai-rules.md`](defaults/ai-rules.md)
 (meaningful names, single responsibility, wrong layer, docstring accuracy, duplicated helpers, Zen of
-Python). It posts a review and one-click fix suggestions, and never blocks. Commands on a PR: `/review`,
+Python). It posts a review and one-click fix suggestions, and never blocks. If the AI provider is busy or
+over its rate limit, the job shows a warning instead of failing; comment `/review` to retry. Commands on a PR: `/review`,
 `/improve`, `/describe`, `/ask "..."`. Choose the model with the `ai-provider` and `ai-model` inputs. A
 project can replace the rules with `.github/quality-gate/ai-rules.md`.
 
@@ -143,6 +144,8 @@ project can replace the rules with `.github/quality-gate/ai-rules.md`.
 | `codeql` | `true` | CodeQL SAST |
 | `ai-review` | `true` | PR-Agent semantic review |
 | `ai-provider` / `ai-model` | `gemini` / `gemini/gemini-3.8-flash` | AI model |
+| `ai-fallback-models` | `[]` | Models to try when the main one is busy |
+| `ai-auto-describe` / `ai-auto-improve` | `false` / `true` | Automatic PR description and code suggestions |
 | `license-deny` | GPL/AGPL family | Licenses that fail the dependency review |
 
 ## Repository layout
