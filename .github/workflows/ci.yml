@@ -35,5 +35,5 @@ jobs:
           pip install shellcheck-py==0.11.0.1
           shellcheck install.sh
           tmp=$(mktemp -d) && cd "$tmp" && git init -q -b main && git remote add origin https://github.com/o/r.git
-          bash "$GITHUB_WORKSPACE/install.sh" --yes
+          bash "$GITHUB_WORKSPACE/install.sh"
           "$GITHUB_WORKSPACE/actionlint" .github/workflows/quality-gate.yml

@@ -8,35 +8,32 @@ Any repository uses it with one small workflow file. Nothing else is copied.
 
 ## Use it in a project
 
-In the project's folder, run:
+1. Copy [`install.sh`](install.sh) into your project folder and run it:
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/stasshy/quality-gate/v1/install.sh | bash
-```
+   ```bash
+   bash install.sh
+   ```
 
-Then commit the new file and open a PR. That's it.
+   It only creates `.github/workflows/quality-gate.yml` (with your real main-branch name). Nothing else is
+   copied: the checks run from this repo.
 
-The script writes `.github/workflows/quality-gate.yml` (with your real main-branch name), and, if the
-[GitHub CLI](https://cli.github.com) is installed and logged in, it also saves your AI key as the
-`GEMINI_KEY` secret and lets workflows comment on PRs. Without the CLI it prints the two settings links to
-click instead.
+2. On GitHub, once: add the secret `GEMINI_KEY` (Settings → Secrets and variables → Actions) and set
+   Settings → Actions → General → Workflow permissions to *Read and write*. The script prints both links.
 
-Options (add `-s --` after `bash`, e.g. `| bash -s -- --enforce`):
+3. Commit the new file. From then on, every PR is checked.
 
 | Option | Effect |
 | --- | --- |
-| `--enforce` | Block merges on Block findings right away (default: shadow mode, report only) |
+| `--enforce` | Block findings fail the PR right away (default: shadow mode, report only) |
 | `--no-ai` | No AI review, no key needed |
-| `--branch NAME` | Branch that PRs target, if not the default branch |
-| `--yes` | Ask no questions |
+| `--branch NAME` | PRs into another branch than the default one |
 
-Prefer to do it by hand? Copy [`templates/caller-workflow.yml`](templates/caller-workflow.yml) to
-`.github/workflows/quality-gate.yml`, add the `GEMINI_KEY` secret, and set Settings → Actions → General →
-Workflow permissions to *Read and write*.
+No script? Copy [`templates/caller-workflow.yml`](templates/caller-workflow.yml) to
+`.github/workflows/quality-gate.yml` yourself; it is the same file.
 
-The gate starts in **shadow mode**: every finding is reported and nothing is blocked. After about two weeks
-of tuning, set `enforce: true` in `quality-gate.yml` and require the **gate / decision** check in
-Settings → Branches. Paths are detected automatically; `quality-gate.yml` is only for tuning.
+The gate starts in **shadow mode**: every finding is reported, nothing is blocked. After tuning, set
+`enforce: true` in `quality-gate.yml` and require the **gate / decision** check in Settings → Branches.
+Folders are detected automatically; `quality-gate.yml` is only for tuning.
 
 ## How it works
 
@@ -149,7 +146,7 @@ project can replace the rules with `.github/quality-gate/ai-rules.md`.
 | `tools/quality_gate/` | One runner per job, `classify.py`, `init.py`, `teaching.py` |
 | `node/` | Pinned ESLint/Prettier/knip/dependency-cruiser/jscpd and the ESLint config |
 | `docs/code-quality.md` | Generated guide, one section per rule |
-| `install.sh` | One-line installer for projects |
+| `install.sh` | Creates the workflow file in a project |
 | `templates/caller-workflow.yml` | The file projects add (the installer writes it) |
 | `tests/` | Unit tests (`python -m pytest tests`) |
 
