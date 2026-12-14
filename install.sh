@@ -1,25 +1,44 @@
 #!/usr/bin/env bash
-# Add the quality gate to a repository: writes .github/workflows/quality-gate.yml. Nothing else.
+# Add the quality gate to a repository: writes .github/workflows/quality-gate.yml and, if you give it,
+# stores your Google Gemini API key as the repository secret GEMINI_KEY (for the AI review).
 #
 # Usage, from inside the project folder (no download needed, the workflow is inside this file):
-#   bash install.sh                 shadow mode: findings are reported, nothing is blocked
-#   bash install.sh --enforce       Block findings fail the PR check
-#   bash install.sh --no-ai         no AI review (no API key needed)
+#   bash install.sh --key           asks for the Gemini API key (hidden) and stores it as GEMINI_KEY
+#   bash install.sh --key AIza...   same, key given on the command line (it stays in your shell history)
+#   bash install.sh                 only the workflow file; add the key on GitHub yourself later
+#   bash install.sh --enforce       Block findings fail the PR check (default: shadow mode, report only)
+#   bash install.sh --no-ai         no AI review, no key needed
 #   bash install.sh --branch dev    PRs into `dev` instead of the default branch
+#
+# Getting a Gemini API key (free tier available):
+#   1. Open https://aistudio.google.com/apikey and sign in with a Google account.
+#   2. Click "Create API key" (choose or create a Google Cloud project if asked).
+#   3. Copy the key (it starts with "AIza"). The free tier allows a few requests per minute;
+#      add billing in Google AI Studio if AI reviews often hit the limit.
+#
+# Storing the key needs the GitHub CLI (https://cli.github.com), logged in with `gh auth login`.
+# Without it the script prints the link where you paste the key yourself. The key is never written to a file.
 set -euo pipefail
 
 GATE="stasshy/quality-gate/.github/workflows/gate.yml@v1"
 FILE=".github/workflows/quality-gate.yml"
+KEY_URL="https://aistudio.google.com/apikey"
 ENFORCE=false
 AI=true
 BRANCH=""
+WANT_KEY=false
+KEY=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --key)
+      WANT_KEY=true
+      if [ $# -gt 1 ] && [ "${2#--}" = "$2" ]; then KEY="$2"; shift; fi ;;
     --enforce) ENFORCE=true ;;
     --no-ai) AI=false ;;
     --branch) BRANCH="${2:?--branch needs a name}"; shift ;;
-    *) echo "Unknown option: $1 (use --enforce, --no-ai or --branch NAME)" >&2; exit 2 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    *) echo "Unknown option: $1 (use --key, --enforce, --no-ai, --branch NAME or --help)" >&2; exit 2 ;;
   esac
   shift
 done
@@ -78,8 +97,43 @@ if [ "$ENFORCE" = true ]; then
 fi
 
 slug="$(git remote get-url origin 2>/dev/null | sed -E 's#(git@github\.com:|https://github\.com/)##; s#\.git$##')" || true
-case "$slug" in */*) settings="https://github.com/$slug/settings" ;; *) settings="your repo's Settings" ;; esac
+case "$slug" in */*) settings="https://github.com/$slug/settings" ;; *) settings="your repo's Settings"; slug="" ;; esac
+
+# ---------------------------------------------------------------- the AI key
+key_stored=false
+if [ "$AI" = true ] && [ "$WANT_KEY" = true ]; then
+  if [ -z "$KEY" ]; then
+    echo
+    echo "Gemini API key: create one at $KEY_URL (Create API key, then copy it)."
+    printf 'Paste the key (hidden): '
+    IFS= read -rs KEY < /dev/tty || KEY=""
+    echo
+  fi
+  if [ -z "$KEY" ]; then
+    echo "No key given; skipping the secret."
+  elif ! printf '%s' "$KEY" | grep -Eq '^[A-Za-z0-9_-]{20,}$'; then
+    echo "That does not look like an API key (expected letters, digits, - or _). Skipping the secret." >&2
+  elif command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1 && [ -n "$slug" ]; then
+    if printf '%s' "$KEY" | gh secret set GEMINI_KEY --repo "$slug" >/dev/null; then
+      echo "Stored the key as the repository secret GEMINI_KEY in $slug"
+      key_stored=true
+    else
+      echo "Could not store the secret with gh (do you have admin rights on $slug?)." >&2
+    fi
+  else
+    echo "The GitHub CLI is not installed or not logged in, so the key was not stored automatically."
+  fi
+  KEY=""
+fi
+
 echo
 echo "On GitHub, once:"
-[ "$AI" = true ] && echo "  - add the secret GEMINI_KEY: $settings/secrets/actions"
-echo "  - Actions > General > Workflow permissions > Read and write: $settings/actions"
+if [ "$AI" = true ] && [ "$key_stored" = false ]; then
+  echo "  - Settings > Secrets and variables > Actions > New repository secret"
+  echo "    Name: GEMINI_KEY   Secret: your Gemini API key (get one at $KEY_URL)"
+  echo "    $settings/secrets/actions/new"
+fi
+echo "  - Settings > Actions > General > Workflow permissions > Read and write > Save"
+echo "    $settings/actions"
+[ "$AI" = true ] && [ "$key_stored" = false ] && echo "  (Without the key the gate still runs every check; only the AI review is skipped.)"
+true

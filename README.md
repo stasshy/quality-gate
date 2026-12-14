@@ -8,28 +8,40 @@ Any repository uses it with one small workflow file. Nothing else is copied.
 
 ## Use it in a project
 
-1. Copy [`install.sh`](install.sh) into your project folder and run it:
+1. **Get a Gemini API key** (for the AI review; free tier available):
+   open <https://aistudio.google.com/apikey>, sign in with a Google account, click **Create API key**
+   and copy it (it starts with `AIza`).
+
+2. **Copy [`install.sh`](install.sh) into your project folder and run it:**
 
    ```bash
-   bash install.sh
+   bash install.sh --key
    ```
 
-   It only creates `.github/workflows/quality-gate.yml` (with your real main-branch name). Nothing else is
-   copied: the checks run from this repo.
+   It creates `.github/workflows/quality-gate.yml` (with your real main-branch name) and asks for the key
+   (hidden). If the [GitHub CLI](https://cli.github.com) is installed and logged in (`gh auth login`), the
+   key is stored as the repository secret `GEMINI_KEY`; otherwise the script prints the link where you paste
+   it. The key is never written to a file.
 
-2. On GitHub, once: add the secret `GEMINI_KEY` (Settings → Secrets and variables → Actions) and set
-   Settings → Actions → General → Workflow permissions to *Read and write*. The script prints both links.
+3. **On GitHub, once:** Settings → Actions → General → Workflow permissions → *Read and write* → Save
+   (the script prints the link), so the gate can comment on PRs.
 
-3. Commit the new file. From then on, every PR is checked.
+4. **Commit the new file.** From then on, every PR is checked.
 
 | Option | Effect |
 | --- | --- |
+| `--key` / `--key AIza...` | Store the Gemini key as `GEMINI_KEY` (asks if no value is given) |
 | `--enforce` | Block findings fail the PR right away (default: shadow mode, report only) |
 | `--no-ai` | No AI review, no key needed |
 | `--branch NAME` | PRs into another branch than the default one |
 
+Without a key the gate still runs every rule check; only the AI review is skipped. The Gemini free tier
+allows only a few requests per minute: if AI reviews often say "unavailable", add billing in Google AI
+Studio or comment `/review` on the PR a bit later.
+
 No script? Copy [`templates/caller-workflow.yml`](templates/caller-workflow.yml) to
-`.github/workflows/quality-gate.yml` yourself; it is the same file.
+`.github/workflows/quality-gate.yml` yourself and add the `GEMINI_KEY` secret under Settings → Secrets and
+variables → Actions.
 
 The gate starts in **shadow mode**: every finding is reported, nothing is blocked. After tuning, set
 `enforce: true` in `quality-gate.yml` and require the **gate / decision** check in Settings → Branches.
