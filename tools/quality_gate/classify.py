@@ -24,6 +24,7 @@ from quality_gate.common import (
 
 MARKER = '<!-- quality-gate -->'
 SUMMARY_MARKER = '<!-- quality-gate-summary -->'
+OUTDATED = '<sub>Outdated.</sub>'
 MAX_INLINE = int(os.environ.get('QG_MAX_INLINE', '40'))
 DEFAULT_DOCS = 'https://github.com/stasshy/quality-gate/blob/v1/docs/code-quality.md'
 ICON = {'block': '🔴', 'warn': '🟡'}
@@ -290,6 +291,12 @@ def post_review(results: list[Result], meta: dict, docs: str) -> bool:
     for comment in old:
         if MARKER in comment.get('body', ''):
             api('DELETE', f'/repos/{repo}/pulls/comments/{comment["id"]}')
+    # Submitted reviews cannot be deleted, so older gate reviews are marked as replaced.
+    for review in api('GET', f'/repos/{repo}/pulls/{number}/reviews?per_page=100') or []:
+        body = review.get('body') or ''
+        if MARKER in body and OUTDATED not in body:
+            api('PUT', f'/repos/{repo}/pulls/{number}/reviews/{review["id"]}',
+                {'body': f'{MARKER}{OUTDATED} Replaced by a newer quality gate run.'})
     inline = [r for r in results if r.comment_line][:MAX_INLINE]
     if not inline:
         return True
