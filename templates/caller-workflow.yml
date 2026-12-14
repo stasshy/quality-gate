@@ -1,0 +1,27 @@
+# Quality gate: all checks live in the shared gate repo (stasshy/quality-gate).
+# This file only calls it. Tune rules in quality-gate.yml at the repo root.
+name: Quality gate
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+  issue_comment:          # lets you type /review, /improve, /describe or /ask on a PR
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: quality-gate-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    uses: stasshy/quality-gate/.github/workflows/gate.yml@v1
+    with:
+      gate-ref: v1
+    secrets:
+      AI_API_KEY: ${{ secrets.GEMINI_KEY }}

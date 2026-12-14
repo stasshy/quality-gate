@@ -1,0 +1,63 @@
+# Custom Semgrep rules for checks that no linter covers in a language.
+# Rule ids start with the quality-gate rule they map to (rule-id.detail).
+rules:
+  # ---------------- vague names (Python) ----------------
+  - id: vague-names.python-variable
+    languages: [python]
+    severity: WARNING
+    message: Vague name `$X`. Name the value for what it holds.
+    patterns:
+      - pattern-either:
+          - pattern: $X = ...
+          - pattern: |
+              def $F(..., $X, ...):
+                ...
+      - pattern-not-inside: |
+          for $X in ...:
+            ...
+      - pattern-not-inside: '[... for $X in ...]'
+      - metavariable-regex:
+          metavariable: $X
+          regex: __VAGUE_NAMES__
+  # ---------------- vague names (C++) ----------------
+  - id: vague-names.cpp-variable
+    languages: [cpp]
+    severity: WARNING
+    message: Vague name `$X`. Name the value for what it holds.
+    patterns:
+      - pattern-either:
+          - pattern: '$T $X = $E;'
+          - pattern: '$T $X;'
+          - pattern: '$R $F(..., $T $X, ...) { ... }'
+      - pattern-not-inside: 'for ($T $X = $A; ...; ...) { ... }'
+      - pattern-not-inside: 'for ($T $X : $C) { ... }'
+      - metavariable-regex:
+          metavariable: $X
+          regex: __VAGUE_NAMES__
+  # ---------------- debug output (C++) ----------------
+  - id: debug-output.cpp-stream
+    languages: [cpp]
+    severity: WARNING
+    message: Debug output left in code. Use the project's logger instead.
+    pattern-either:
+      - pattern: std::cout << ...
+      - pattern: std::cerr << ...
+      - pattern: printf(...)
+      - pattern: fprintf(stderr, ...)
+      - pattern: puts(...)
+  # ---------------- commented-out code (C++) ----------------
+  - id: commented-out-code.cpp
+    languages: [generic]
+    paths:
+      include: ['*.c', '*.cc', '*.cpp', '*.cxx', '*.h', '*.hh', '*.hpp', '*.hxx']
+    severity: WARNING
+    message: Commented-out code. Delete it; version control keeps the history.
+    pattern-regex: '(?m)^\s*//\s*(if\s*\(|for\s*\(|while\s*\(|return\b|auto\s|int\s|std::|[A-Za-z_][\w:]*\s*\(.*\)\s*;|[A-Za-z_][\w.\->]*\s*=\s*[^=].*;\s*$)'
+  # ---------------- TODO without ticket (C++) ----------------
+  - id: todo-without-ticket.cpp
+    languages: [generic]
+    paths:
+      include: ['*.c', '*.cc', '*.cpp', '*.cxx', '*.h', '*.hh', '*.hpp', '*.hxx']
+    severity: WARNING
+    message: TODO/FIXME without a ticket reference (ABC-123, #123 or a URL).
+    pattern-regex: '(?m)//\s*(TODO|FIXME)\b(?!.*([A-Z][A-Z0-9]+-\d+|#\d+|https?://)).*$'

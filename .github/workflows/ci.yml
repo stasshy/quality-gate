@@ -1,0 +1,32 @@
+# Tests for the gate itself: unit tests, docs up to date, workflow syntax.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: tools/requirements.txt
+      - run: pip install -r tools/requirements.txt
+      - name: Unit tests
+        run: python -m pytest -q tests
+      - name: Docs match the rules
+        run: PYTHONPATH=tools python -m quality_gate.build_docs --check
+      - name: Lint workflows
+        run: |
+          curl -sSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            | tar xz actionlint
+          ./actionlint .github/workflows/*.yml templates/caller-workflow.yml

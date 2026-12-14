@@ -1,0 +1,9 @@
+node/node_modules/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+qg-findings/
+qg-build/
+qg-results.json

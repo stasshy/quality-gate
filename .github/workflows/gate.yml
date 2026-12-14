@@ -1,0 +1,432 @@
+# Reusable quality gate. Projects call it with a few lines (see templates/caller-workflow.yml):
+#
+#   jobs:
+#     gate:
+#       uses: stasshy/quality-gate/.github/workflows/gate.yml@v1
+#       secrets:
+#         AI_API_KEY: ${{ secrets.GEMINI_KEY }}
+#
+# Language jobs run in parallel and only for the languages the PR touches. The decision job keeps
+# findings on changed lines, classifies them as Warn or Block from quality-gate.yml, comments on the PR,
+# and fails only on Block findings when enforce is true.
+name: Quality gate (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      gate-ref:
+        description: Version of the gate tools to use. Keep it equal to the @ref in your `uses:` line.
+        type: string
+        default: v1
+      gate-repository:
+        description: Repository that holds the gate tools (change only if you fork the gate).
+        type: string
+        default: stasshy/quality-gate
+      python-version:
+        type: string
+        default: '3.12'
+      node-version:
+        type: string
+        default: '22'
+      python-install-command:
+        description: Command that installs the project's Python dependencies (for mypy and coverage). Empty = auto.
+        type: string
+        default: ''
+      coverage:
+        description: Run Python tests with coverage of changed lines.
+        type: boolean
+        default: true
+      codeql:
+        description: Run CodeQL SAST (high/critical findings block).
+        type: boolean
+        default: true
+      ai-review:
+        description: Run the AI review (PR-Agent) for semantic rules. Needs the AI_API_KEY secret.
+        type: boolean
+        default: true
+      ai-provider:
+        description: gemini, anthropic or openai.
+        type: string
+        default: gemini
+      ai-model:
+        description: Model name in PR-Agent/LiteLLM format.
+        type: string
+        default: gemini/gemini-3.8-flash
+      license-deny:
+        description: Licenses that fail the dependency review.
+        type: string
+        default: GPL-2.0-only, GPL-2.0-or-later, GPL-3.0-only, GPL-3.0-or-later, AGPL-3.0-only, AGPL-3.0-or-later
+      docs-url:
+        description: Link target for "Read more" in comments.
+        type: string
+        default: https://github.com/stasshy/quality-gate/blob/v1/docs/code-quality.md
+    secrets:
+      AI_API_KEY:
+        description: API key for the AI review model.
+        required: false
+
+env:
+  PYTHONPATH: ${{ github.workspace }}/.qg/tools
+  QG_DOCS_URL: ${{ inputs.docs-url }}
+
+jobs:
+  detect:
+    name: Detect languages
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      python: ${{ steps.detect.outputs.python }}
+      typescript: ${{ steps.detect.outputs.typescript }}
+      cpp: ${{ steps.detect.outputs.cpp }}
+      deps: ${{ steps.detect.outputs.deps }}
+      codeql_languages: ${{ steps.codeql.outputs.languages }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.gate-repository }}
+          ref: ${{ inputs.gate-ref }}
+          path: .qg
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+      - run: pip install pyyaml==6.0.3
+      - id: detect
+        run: python -m quality_gate.detect
+      - id: codeql
+        env:
+          PY: ${{ steps.detect.outputs.python }}
+          TS: ${{ steps.detect.outputs.typescript }}
+          CPP: ${{ steps.detect.outputs.cpp }}
+        run: |
+          langs=()
+          [ "$PY" = "true" ] && langs+=('"python"')
+          [ "$TS" = "true" ] && langs+=('"javascript-typescript"')
+          [ "$CPP" = "true" ] && langs+=('"c-cpp"')
+          echo "languages=[$(IFS=,; echo "${langs[*]}")]" >> "$GITHUB_OUTPUT"
+
+  python:
+    name: Python
+    needs: detect
+    if: needs.detect.outputs.python == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.gate-repository }}
+          ref: ${{ inputs.gate-ref }}
+          path: .qg
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+          cache: pip
+          cache-dependency-path: .qg/tools/requirements.txt
+      - name: Install gate tools
+        run: pip install -r .qg/tools/requirements.txt
+      - name: Install project dependencies
+        env:
+          INSTALL: ${{ inputs.python-install-command }}
+        run: |
+          if [ -n "$INSTALL" ]; then eval "$INSTALL"; exit 0; fi
+          for f in requirements.txt requirements-dev.txt; do [ -f "$f" ] && pip install -r "$f" || true; done
+          if [ -f pyproject.toml ] && grep -q '^\[project\]' pyproject.toml; then pip install -e . || true; fi
+      - name: Run Python checks
+        env:
+          QG_COVERAGE: ${{ inputs.coverage }}
+        run: python -m quality_gate.run_python
+      - uses: actions/upload-artifact@v4
+        with:
+          name: findings-python
+          path: qg-findings/
+          if-no-files-found: ignore
+
+  typescript:
+    name: TypeScript/React
+    needs: detect
+    if: needs.detect.outputs.typescript == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.gate-repository }}
+          ref: ${{ inputs.gate-ref }}
+          path: .qg
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+          cache-dependency-path: .qg/node/package-lock.json
+      - name: Install gate tools
+        run: |
+          pip install pyyaml==6.0.3
+          npm ci --prefix .qg/node --no-audit --no-fund
+      - name: Run TypeScript/React checks
+        run: python -m quality_gate.run_ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: findings-typescript
+          path: qg-findings/
+          if-no-files-found: ignore
+
+  cpp:
+    name: C++
+    needs: detect
+    if: needs.detect.outputs.cpp == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.gate-repository }}
+          ref: ${{ inputs.gate-ref }}
+          path: .qg
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+      - name: Install gate tools
+        run: |
+          pip install pyyaml==6.0.3
+          sudo apt-get update -q
+          sudo apt-get install -y -q cppcheck clang-tidy-18 clang-format-18
+      - name: Run C++ checks
+        run: python -m quality_gate.run_cpp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: findings-cpp
+          path: qg-findings/
+          if-no-files-found: ignore
+
+  cross:
+    name: Cross-language and PR hygiene
+    needs: detect
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.gate-repository }}
+          ref: ${{ inputs.gate-ref }}
+          path: .qg
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+          cache: pip
+          cache-dependency-path: .qg/tools/requirements*.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+          cache-dependency-path: .qg/node/package-lock.json
+      - name: Install gate tools
+        run: |
+          pip install -r .qg/tools/requirements.txt -r .qg/tools/requirements-semgrep.txt
+          npm ci --prefix .qg/node --no-audit --no-fund
+          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            | sudo tar xz -C /usr/local/bin gitleaks
+      - name: Run cross-language checks
+        run: python -m quality_gate.run_cross
+      - uses: actions/upload-artifact@v4
+        with:
+          name: findings-cross
+          path: qg-findings/
+          if-no-files-found: ignore
+
+  deps:
+    name: Dependencies
+    needs: detect
+    if: needs.detect.outputs.deps == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.gate-repository }}
+          ref: ${{ inputs.gate-ref }}
+          path: .qg
+      - name: Dependency review
+        id: review
+        uses: actions/dependency-review-action@v4
+        continue-on-error: true
+        with:
+          fail-on-severity: critical
+          deny-licenses: ${{ inputs.license-deny }}
+          comment-summary-in-pr: never
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+      - name: Install gate tools
+        run: pip install -r .qg/tools/requirements.txt
+      - name: Collect dependency findings
+        env:
+          QG_DR_VULNS: ${{ steps.review.outputs.vulnerable-changes }}
+          QG_DR_LICENSES: ${{ steps.review.outputs.invalid-license-changes }}
+        run: python -m quality_gate.run_deps
+      - uses: actions/upload-artifact@v4
+        with:
+          name: findings-deps
+          path: qg-findings/
+          if-no-files-found: ignore
+
+  codeql:
+    name: CodeQL
+    needs: detect
+    if: inputs.codeql && needs.detect.outputs.codeql_languages != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(needs.detect.outputs.codeql_languages) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.gate-repository }}
+          ref: ${{ inputs.gate-ref }}
+          path: .qg
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: /language:${{ matrix.language }}
+          output: qg-sarif
+          upload: never
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+      - name: Convert results
+        run: |
+          pip install pyyaml==6.0.3
+          python -m quality_gate.convert_sarif qg-sarif "${{ matrix.language }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: findings-codeql-${{ matrix.language }}
+          path: qg-findings/
+          if-no-files-found: ignore
+
+  ai-review:
+    name: AI review
+    if: >-
+      inputs.ai-review &&
+      (github.event_name == 'pull_request' ||
+       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+        startsWith(github.event.comment.body, '/')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check the AI key
+        id: key
+        env:
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+        run: |
+          if [ -z "$AI_API_KEY" ]; then
+            echo "::notice title=AI review::No AI_API_KEY secret was passed; AI review skipped."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.present == 'true'
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.present == 'true'
+        with:
+          repository: ${{ inputs.gate-repository }}
+          ref: ${{ inputs.gate-ref }}
+          path: .qg
+      - name: Load the semantic rules
+        id: rules
+        if: steps.key.outputs.present == 'true'
+        run: |
+          file=.qg/defaults/ai-rules.md
+          [ -f .github/quality-gate/ai-rules.md ] && file=.github/quality-gate/ai-rules.md
+          {
+            echo 'text<<QG_EOF'
+            cat "$file"
+            echo 'QG_EOF'
+          } >> "$GITHUB_OUTPUT"
+      - name: PR-Agent
+        if: steps.key.outputs.present == 'true'
+        uses: the-pr-agent/pr-agent@main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          config.model: ${{ inputs.ai-model }}
+          config.fallback_models: '[]'
+          config.custom_model_max_tokens: '200000'
+          GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ inputs.ai-provider == 'gemini' && secrets.AI_API_KEY || '' }}
+          ANTHROPIC.KEY: ${{ inputs.ai-provider == 'anthropic' && secrets.AI_API_KEY || '' }}
+          OPENAI.KEY: ${{ inputs.ai-provider == 'openai' && secrets.AI_API_KEY || '' }}
+          pr_reviewer.extra_instructions: ${{ steps.rules.outputs.text }}
+          pr_reviewer.num_max_findings: '8'
+          pr_code_suggestions.commitable_code_suggestions: 'true'
+          pr_code_suggestions.extra_instructions: >-
+            Suggest fixes for the semantic rules (clear names, splitting functions, reusing existing helpers,
+            moving I/O out of domain code). Do not suggest formatting changes; formatters handle those.
+          github_action_config.auto_review: 'true'
+          github_action_config.auto_describe: 'true'
+          github_action_config.auto_improve: 'true'
+          github_action_config.pr_actions: '["opened", "reopened", "ready_for_review", "synchronize"]'
+
+  decision:
+    name: decision
+    needs: [detect, python, typescript, cpp, cross, deps, codeql]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.gate-repository }}
+          ref: ${{ inputs.gate-ref }}
+          path: .qg
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: findings-*
+          path: qg-findings
+          merge-multiple: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+      - run: pip install pyyaml==6.0.3
+      - name: Classify, comment and decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          QG_JOB_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          mkdir -p qg-findings
+          python -m quality_gate.classify qg-findings
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quality-gate-results
+          path: qg-results.json
+          if-no-files-found: ignore
