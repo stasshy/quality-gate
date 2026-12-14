@@ -8,6 +8,8 @@
 #   bash install.sh                 only the workflow file; add the key on GitHub yourself later
 #   bash install.sh --enforce       Block findings fail the PR check (default: shadow mode, report only)
 #   bash install.sh --no-ai         no AI review, no key needed
+#   bash install.sh --no-codeql     no CodeQL (needed for private repos without GitHub Advanced Security;
+#                                   chosen automatically when the GitHub CLI says the repo is private)
 #   bash install.sh --branch dev    PRs into `dev` instead of the default branch
 #
 # Getting a Gemini API key (free tier available):
@@ -17,7 +19,10 @@
 #      add billing in Google AI Studio if AI reviews often hit the limit.
 #
 # Storing the key needs the GitHub CLI (https://cli.github.com), logged in with `gh auth login`.
-# Without it the script prints the link where you paste the key yourself. The key is never written to a file.
+# Without it the script does not ask for the key; it prints the link where you paste it yourself.
+# The key is never written to a file.
+#
+# Run it inside a git clone (git clone https://github.com/OWNER/REPO.git), not a "Download ZIP" folder.
 set -euo pipefail
 
 GATE="stasshy/quality-gate/.github/workflows/gate.yml@v1"
@@ -25,6 +30,7 @@ FILE=".github/workflows/quality-gate.yml"
 KEY_URL="https://aistudio.google.com/apikey"
 ENFORCE=false
 AI=true
+CODEQL=true
 BRANCH=""
 WANT_KEY=false
 KEY=""
@@ -36,20 +42,42 @@ while [ $# -gt 0 ]; do
       if [ $# -gt 1 ] && [ "${2#--}" = "$2" ]; then KEY="$2"; shift; fi ;;
     --enforce) ENFORCE=true ;;
     --no-ai) AI=false ;;
+    --no-codeql) CODEQL=false ;;
     --branch) BRANCH="${2:?--branch needs a name}"; shift ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
-    *) echo "Unknown option: $1 (use --key, --enforce, --no-ai, --branch NAME or --help)" >&2; exit 2 ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    *) echo "Unknown option: $1 (use --key, --enforce, --no-ai, --no-codeql, --branch NAME or --help)" >&2; exit 2 ;;
   esac
   shift
 done
 
-root="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "Run this inside your project's git folder." >&2; exit 1; }
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+  echo "Run this inside your project's git folder (a git clone, not a 'Download ZIP' copy):" >&2
+  echo "  git clone https://github.com/OWNER/REPO.git && cd REPO" >&2
+  exit 1
+}
 cd "$root"
 
 if [ -z "$BRANCH" ]; then
   BRANCH="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')" || true
-  [ -n "$BRANCH" ] || BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
+  for b in main master; do
+    [ -n "$BRANCH" ] && break
+    if git show-ref --verify --quiet "refs/heads/$b" || git show-ref --verify --quiet "refs/remotes/origin/$b"; then
+      BRANCH="$b"
+    fi
+  done
+  [ -n "$BRANCH" ] || BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" || true
   [ -n "$BRANCH" ] && [ "$BRANCH" != "HEAD" ] || BRANCH="main"
+fi
+
+slug="$(git remote get-url origin 2>/dev/null | sed -E 's#(git@github\.com:|https://github\.com/)##; s#\.git$##')" || true
+case "$slug" in */*) settings="https://github.com/$slug/settings" ;; *) settings="your repo's Settings"; slug="" ;; esac
+
+have_gh=false
+if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1 && [ -n "$slug" ]; then have_gh=true; fi
+if [ "$CODEQL" = true ] && [ "$have_gh" = true ] && \
+   [ "$(gh repo view "$slug" --json isPrivate --jq .isPrivate 2>/dev/null)" = "true" ]; then
+  CODEQL=false
+  echo "$slug is private: CodeQL is turned off (it needs GitHub Advanced Security there)."
 fi
 
 mkdir -p .github/workflows
@@ -79,6 +107,7 @@ jobs:
     with:
       gate-ref: v1
 EOF
+[ "$CODEQL" = true ] || printf '      codeql: false\n' >> "$FILE"
 if [ "$AI" = true ]; then
   # shellcheck disable=SC2016  # ${{ }} is GitHub syntax and must stay literal
   printf '    secrets:\n      AI_API_KEY: ${{ secrets.GEMINI_KEY }}\n' >> "$FILE"
@@ -96,12 +125,15 @@ if [ "$ENFORCE" = true ]; then
   echo "Created quality-gate.yml with enforce: true (Block findings fail the PR)"
 fi
 
-slug="$(git remote get-url origin 2>/dev/null | sed -E 's#(git@github\.com:|https://github\.com/)##; s#\.git$##')" || true
-case "$slug" in */*) settings="https://github.com/$slug/settings" ;; *) settings="your repo's Settings"; slug="" ;; esac
 
 # ---------------------------------------------------------------- the AI key
 key_stored=false
-if [ "$AI" = true ] && [ "$WANT_KEY" = true ]; then
+if [ "$AI" = true ] && [ "$WANT_KEY" = true ] && [ "$have_gh" = false ]; then
+  echo
+  echo "The GitHub CLI is not installed or not logged in, so the key can't be stored from here."
+  echo "Add it on GitHub instead (link below). Nothing was saved."
+  KEY=""
+elif [ "$AI" = true ] && [ "$WANT_KEY" = true ]; then
   if [ -z "$KEY" ]; then
     echo
     echo "Gemini API key: create one at $KEY_URL (Create API key, then copy it)."
@@ -113,15 +145,13 @@ if [ "$AI" = true ] && [ "$WANT_KEY" = true ]; then
     echo "No key given; skipping the secret."
   elif ! printf '%s' "$KEY" | grep -Eq '^[A-Za-z0-9_-]{20,}$'; then
     echo "That does not look like an API key (expected letters, digits, - or _). Skipping the secret." >&2
-  elif command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1 && [ -n "$slug" ]; then
+  else
     if printf '%s' "$KEY" | gh secret set GEMINI_KEY --repo "$slug" >/dev/null; then
       echo "Stored the key as the repository secret GEMINI_KEY in $slug"
       key_stored=true
     else
       echo "Could not store the secret with gh (do you have admin rights on $slug?)." >&2
     fi
-  else
-    echo "The GitHub CLI is not installed or not logged in, so the key was not stored automatically."
   fi
   KEY=""
 fi
@@ -135,5 +165,8 @@ if [ "$AI" = true ] && [ "$key_stored" = false ]; then
 fi
 echo "  - Settings > Actions > General > Workflow permissions > Read and write > Save"
 echo "    $settings/actions"
+if [ "$CODEQL" = true ]; then
+  echo "  - Private repo without GitHub Advanced Security? Run again with --no-codeql."
+fi
 [ "$AI" = true ] && [ "$key_stored" = false ] && echo "  (Without the key the gate still runs every check; only the AI review is skipped.)"
 true

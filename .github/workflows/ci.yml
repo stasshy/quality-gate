@@ -37,3 +37,6 @@ jobs:
           tmp=$(mktemp -d) && cd "$tmp" && git init -q -b main && git remote add origin https://github.com/o/r.git
           bash "$GITHUB_WORKSPACE/install.sh"
           "$GITHUB_WORKSPACE/actionlint" .github/workflows/quality-gate.yml
+          bash "$GITHUB_WORKSPACE/install.sh" --no-ai --no-codeql
+          grep -q 'codeql: false' .github/workflows/quality-gate.yml
+          "$GITHUB_WORKSPACE/actionlint" .github/workflows/quality-gate.yml
