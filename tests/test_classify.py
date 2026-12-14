@@ -147,6 +147,14 @@ def test_comment_format_matches_the_plan():
     assert '[function-length](https://docs#function-length)' in body
 
 
+def test_fix_text_can_depend_on_the_check():
+    meta = {'cpp-conventions': {'why': 'W', 'fix': 'general', 'fix_by_code': {'pragma-once': 'use pragma'}}}
+    r = classify.Result(Finding(rule='cpp-conventions', message='m', tool='t', code='pragma-once'), 'block')
+    assert '**Fix:** use pragma' in classify.comment_body(r, meta, 'u')
+    r.finding.code = 'other'
+    assert '**Fix:** general' in classify.comment_body(r, meta, 'u')
+
+
 def test_shadow_mode_never_fails(repo, monkeypatch, tmp_path):
     repo.write('a.py', 'x = 1\n')
     repo.commit()

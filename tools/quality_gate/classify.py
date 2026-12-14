@@ -199,7 +199,8 @@ def comment_body(r: Result, meta: dict, docs: str) -> str:
         else ''
     )
     head = f'{ICON[r.severity]} **{r.severity.capitalize()}** · `{f.rule}` · {f.message}{limit}'
-    lines = [MARKER, head, '', f'**Why:** {info.get("why", "")}', f'**Fix:** {info.get("fix", "")}']
+    fix = (info.get('fix_by_code') or {}).get(f.code, info.get('fix', ''))
+    lines = [MARKER, head, '', f'**Why:** {info.get("why", "")}', f'**Fix:** {fix}']
     if r.note:
         lines.append(f'**Note:** {r.note}')
     lines.append(

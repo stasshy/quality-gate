@@ -145,6 +145,9 @@ cpp-conventions:
   what: 'Headers use #pragma once; functions use a trailing return type.'
   why: Our C++ conventions page requires both, so the codebase stays uniform.
   fix: 'Add #pragma once at the top of the header; write `auto f() -> int` instead of `int f()`.'
+  fix_by_code:
+    pragma-once: 'Replace the #ifndef/#define/#endif guard with a single #pragma once line at the top.'
+    modernize-use-trailing-return-type: 'Write the return type after the parameters: `auto compute_total(int n) -> int`.'
   tools: {cpp: check_cpp_conventions.py, clang-tidy modernize-use-trailing-return-type}
 react-hooks:
   title: React hooks rules

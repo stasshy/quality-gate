@@ -45,6 +45,15 @@ def test_semgrep_rule_ids_map_to_catalog_rules():
         assert rule['id'].split('.')[0] in CONFIG['rules'], rule['id']
 
 
+def test_messages_are_not_cut_by_yaml_comments():
+    rules = yaml.safe_load((DEFAULTS_DIR / 'semgrep' / 'rules.yml').read_text().replace('__VAGUE_NAMES__', "'x'"))
+    for rule in rules['rules']:
+        assert rule['message'].rstrip().endswith('.'), rule['id']
+    for rule, info in META.items():
+        for text in (info['what'], info['why'], info['fix'], *(info.get('fix_by_code') or {}).values()):
+            assert text.rstrip().endswith(('.', ')')), (rule, text)
+
+
 def test_generated_teaching_files_use_the_thresholds():
     agents = teaching.agents_md(CONFIG, 'https://docs')
     assert f'under {CONFIG["rules"]["function-length"]["warn"]} lines' in agents
@@ -56,3 +65,12 @@ def test_generated_teaching_files_use_the_thresholds():
         'prettier',
         'gitleaks',
     }
+
+
+def test_pr_agent_container_does_not_inherit_pythonpath():
+    workflow = yaml.safe_load((GATE_DIR / '.github' / 'workflows' / 'gate.yml').read_text())
+    assert 'PYTHONPATH' not in (workflow.get('env') or {})
+    ai = workflow['jobs']['ai-review']
+    assert 'PYTHONPATH' not in (ai.get('env') or {})
+    for step in ai['steps']:
+        assert 'PYTHONPATH' not in (step.get('env') or {})
