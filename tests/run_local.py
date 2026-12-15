@@ -38,6 +38,7 @@ CONTEXT = {
     "github.event_name == 'pull_request'": str(IS_PR).lower(),
     'steps.summary.outputs.blocked': '0',
     "github.base_ref || github.event.repository.default_branch": BASE.split('/', 1)[1],
+    'github.event.pull_request.head.sha': 'abc123',
     'github.workflow_ref': 'local/repo/.github/workflows/quality-gate.yml@refs/pull/1/merge',
     'toJSON(needs)': os.environ.get('QG_NEEDS', json.dumps({j: {'result': 'success', 'outputs': {'blocked': 'false'}}
                                                           for j in ['python', 'typescript', 'cpp', 'hygiene', 'deps', 'codeql']})),

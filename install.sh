@@ -92,7 +92,7 @@ on:
     types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
   push:                   # saves the whole repository's technical-debt report; PRs compare against it
     branches: [$BRANCH]
-  issue_comment:          # type /review, /improve, /describe or /ask on a PR
+  issue_comment:          # the AI review runs on request: comment /review, /improve, /describe or /ask
     types: [created]
 
 permissions:
@@ -100,6 +100,7 @@ permissions:
   pull-requests: write
   issues: write
   actions: read           # lets a PR read the debt report saved by the last push
+  statuses: write         # the quality-gate/ai-review status (AI review ran before merge)
 
 concurrency:
   group: quality-gate-\${{ github.event_name }}-\${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
@@ -122,6 +123,7 @@ jobs:
       # pr-size-warn: 400
       # pr-size-block: 1000
       # coverage-min: 80
+      # require-ai-review: true   # one /review before merge (make quality-gate/ai-review a required check)
 EOF
 [ "$ENFORCE" = true ] && printf '      enforce: true\n' >> "$FILE"
 [ "$CODEQL" = true ] || printf '      codeql: false\n' >> "$FILE"

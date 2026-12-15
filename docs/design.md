@@ -1,7 +1,8 @@
 # Design: why the gate is built this way
 
 This page records the December 2026 redesign of the gate, which followed a code review of the first
-version, and the technical-debt tracking added after a second review point.
+version, the technical-debt tracking added after a second review point, and the cost review and
+on-request AI review that followed a third.
 
 ## The review
 
@@ -16,6 +17,11 @@ version, and the technical-debt tracking added after a second review point.
 5. **Change:** reviewing only the changes is useful but not enough, because technical debt grows when
    nobody tracks it. The linters already scanned the whole code and threw away everything outside the
    PR's changeset.
+
+6. **Cost:** diff analysis, language detection, rulesets, debt tracking, coverage gates and CVE tracking
+   are already solved by platforms such as CodeQL and SonarQube, so the question is price. The AI review
+   should not run on every commit of a PR, because that is expensive. It should run on request, with a
+   gate such as "it ran once before merge".
 
 ## What changed
 
@@ -47,6 +53,43 @@ only changed lines, shadow mode, the override labels, the AI review with PR-Agen
   does not touch is not scanned again; main's count is reused. clang-tidy now runs directly, once,
   with `--warnings-as-errors` marking the blocking checks. The cpp-linter action reports only pass/fail,
   not the findings themselves, so it could not count debt.
+
+## AI review on request (review point 6)
+
+- PR-Agent no longer runs automatically. It runs when a repo member (owner, member or collaborator)
+  comments `/review`, `/improve`, `/describe` or `/ask "..."` on a PR. Comments by others are ignored, so
+  outsiders cannot spend the token budget.
+- A successful `/review` adds the label `ai-reviewed` and sets the commit status `quality-gate/ai-review`.
+  On every later push, the `decision` job sets that status again from the label. So one review counts
+  until merge, however many fix-up commits follow.
+- With `require-ai-review` (default on) and `enforce`, the status stays *pending* until a review ran.
+  Making `quality-gate/ai-review` a required check in branch protection turns that into a merge gate.
+  In shadow mode the status is green with a note. The label counts only when the gate's bot or a
+  maintainer added it.
+
+## Cost comparison (December 2026)
+
+Public list prices, December 2026. Check the vendors' pages before deciding.
+
+| Option | Price | Covers | Gaps for this use |
+| --- | --- | --- | --- |
+| GitHub Code Security (CodeQL, dependency review, premium Dependabot) | $30 per active committer per month; Secret Protection +$19 | SAST, CVEs in dependencies, PR annotations | No style/naming/size rules, no debt tracking; per-seat cost grows with the team |
+| SonarQube Cloud Team | from about $32–34 per month, by lines of code (free up to 50k LOC; ~$7,560/year at 1M LOC) | Rules, PR decoration, quality gate, debt, coverage | Paid tiers grow with the codebase; some rules are fixed by Sonar |
+| SonarQube Server Community Build (self-hosted) | free licence, plus a server to run | Rules, debt dashboard for the **main branch** | No branch or pull-request analysis, so it can't be a PR gate. That needs the paid Developer Edition |
+| This gate | no licences; GitHub Actions minutes on private repos (about 10–15 min per run, more with whole-repo scans) | Rules, PR comments, debt vs main, CVEs, secrets, AI on request | Our own workflow to maintain; no dashboard UI (job summaries and artifacts) |
+
+**AI review cost per request**
+
+| Tool | Cost |
+| --- | --- |
+| PR-Agent with Gemini 3.8 Flash (this gate) | $0.75 input / $3.75 output per million tokens until 31 Dec 2026, then $1.50 / $7.50. A `/review` of a typical PR is roughly 10k tokens in and 2k out: about **$0.015** now, **$0.03** from 2027. A large PR (40k in, 4k out) is about $0.05–0.09 |
+| GitHub Copilot code review | about $0.25 average per review at the "lite" effort level, $1.50 at "balanced" (plus Copilot seats) |
+| CodeRabbit and similar | about $1–3 per review (per the reviewer's note) |
+
+Example: 100 PRs a month with one `/review` and one `/improve` each is 200 requests, about **$6 a month**
+with PR-Agent at 2027 prices. Running automatically on every push (say 6 pushes per PR, review plus
+improve) would be about 1,200 requests, around $36. The token estimates are assumptions: the PR-Agent
+step log shows the real token counts of a run, so measure them on a few real PRs.
 
 ## How the two levels work
 

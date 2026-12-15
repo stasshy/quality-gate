@@ -124,7 +124,7 @@ flowchart TD
     D --> X["Hygiene<br/>gitleaks, Semgrep, jscpd,<br/>PR size, new deps, binaries, tests"]
     D --> DEP["Dependencies<br/>dependency-review, pip-audit, npm audit"]
     D --> CQL["CodeQL"]
-    PR --> AI["AI review: PR-Agent<br/>semantic rules, comments only"]
+    PR -. "/review comment" .-> AI["AI review: PR-Agent<br/>on request, comments only"]
     PY --> R["reviewdog<br/>comments on changed lines"]
     TS --> R
     CPP --> R
@@ -189,8 +189,8 @@ Every check, its tool and whether it blocks: [code quality guide](docs/code-qual
   | **Total** | **184** | **183** | **-1** |
 
   An increase is a warning; `block-debt-increase: true` makes it block, so debt can only go down.
-- The caller workflow needs `push:` on the main branch and `actions: read` (the installer writes both).
-  **Projects set up before this change:** run the installer again, or add those two lines by hand.
+- The caller workflow needs `push:` on the main branch, `actions: read` and `statuses: write` (the
+  installer writes all three). **Projects set up before this change:** run the installer again.
 
 ## Overrides
 
@@ -204,12 +204,22 @@ the tool's own suppression comment (`# noqa: RULE`, `// eslint-disable-next-line
 
 ## AI review
 
-PR-Agent runs on every PR with the semantic rules in [`configs/ai-rules.md`](configs/ai-rules.md)
-(meaningful names, single responsibility, wrong layer, docstring accuracy, duplicated helpers, Zen of
-Python). It posts a review and one-click fix suggestions, and never blocks. If the AI provider is busy,
-the job shows a warning instead of failing; comment `/review` to retry. Commands on a PR: `/review`,
-`/improve`, `/describe`, `/ask "..."`. A project can replace the rules with
-`.github/quality-gate/ai-rules.md`.
+PR-Agent reviews the semantic rules in [`configs/ai-rules.md`](configs/ai-rules.md) (meaningful names,
+single responsibility, wrong layer, docstring accuracy, duplicated helpers, Zen of Python). It runs **only
+on request**, when a repo member comments on the PR:
+
+| Comment | What it does |
+| --- | --- |
+| `/review` | Review against the semantic rules (marks the PR `ai-reviewed`) |
+| `/improve` | One-click code suggestions |
+| `/describe` | Writes the PR description |
+| `/ask "..."` | Answers a question about the PR |
+
+With `require-ai-review` (default on), the status check **quality-gate/ai-review** stays pending until one
+`/review` has run (when `enforce` is on). A review counts until merge, even after more commits. Make the
+check required in Settings → Branches to enforce it. The AI never blocks on its findings, and a busy AI
+provider shows a warning instead of failing. A project can replace the rules with
+`.github/quality-gate/ai-rules.md`. Cost per request: see [docs/design.md](docs/design.md#cost-comparison-december-2026).
 
 ## Repository layout
 

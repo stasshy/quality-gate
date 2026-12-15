@@ -49,7 +49,9 @@ comments with their defaults.
 | `coverage` / `coverage-min` | `true` / 80 | Python tests with coverage of changed lines |
 | `codeql` | `true` | CodeQL (private repos need GitHub Advanced Security) |
 | `python-install-command` | auto | How to install the project's Python dependencies |
-| `ai-review`, `ai-model`, … | on, Gemini | AI review settings |
+| `ai-review` | `true` | Allow the AI review on request (`/review` etc.) |
+| `require-ai-review` | `true` | One `/review` before merge (status `quality-gate/ai-review`) |
+| `ai-model`, `ai-provider`, `ai-fallback-models` | Gemini 3.8 Flash | AI model |
 
 Architecture rules belong to the project and use each tool's own config file:
 
@@ -122,9 +124,16 @@ also counts **every** finding in the repository:
 ## AI review
 
 PR-Agent reviews the semantic rules in [`configs/ai-rules.md`](../configs/ai-rules.md): meaningful names,
-single responsibility, wrong layer, docstring accuracy, duplicated helpers and the Zen of Python. It
-comments and suggests fixes, and never blocks. A project can replace the rules with
-`.github/quality-gate/ai-rules.md`. Commands on a PR: `/review`, `/improve`, `/describe`, `/ask "..."`.
+single responsibility, wrong layer, docstring accuracy, duplicated helpers and the Zen of Python.
+
+- **On request only.** A repo member comments `/review`, `/improve`, `/describe` or `/ask "..."` on the PR.
+  It does not run on every commit.
+- **Once before merge.** With `require-ai-review` (default on), a successful `/review` labels the PR
+  `ai-reviewed` and turns the status check `quality-gate/ai-review` green. It stays green for later
+  commits. While `enforce` is on and no review has run, the check is pending; make it a required check
+  to block the merge.
+- It comments and suggests fixes, and never blocks on its findings. A project can replace the rules with
+  `.github/quality-gate/ai-rules.md`.
 
 ## Disagreeing with a finding
 

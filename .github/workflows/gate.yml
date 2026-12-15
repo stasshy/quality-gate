@@ -21,6 +21,8 @@
 #       block = blocking rules; the step fails when there are findings, and the job reports `blocked`.
 #       warn  = comments only; never fails.
 #     The `decision` job blocks the PR only when `enforce` is true (shadow mode reports without blocking).
+#   - The AI review (PR-Agent) runs only on request, when a repo member comments /review. With
+#     require-ai-review, the status check quality-gate/ai-review stays pending until it has run once.
 name: Quality gate (reusable)
 
 on:
@@ -91,7 +93,9 @@ on:
         default: true
       # ---------------- AI review ----------------
       ai-review:
-        description: Run the AI review (PR-Agent). Needs the AI_API_KEY secret.
+        description: >-
+          Allow the AI review (PR-Agent). It runs only on request, when a repo member comments
+          /review, /improve, /describe or /ask on a PR. Needs the AI_API_KEY secret.
         type: boolean
         default: true
       ai-provider:
@@ -106,12 +110,11 @@ on:
         description: JSON list of models to try if the main one is unavailable.
         type: string
         default: '[]'
-      ai-auto-describe:
-        description: Let PR-Agent write the PR description automatically (one extra AI request per PR).
-        type: boolean
-        default: false
-      ai-auto-improve:
-        description: Post one-click code suggestions automatically.
+      require-ai-review:
+        description: >-
+          Require one AI review (comment /review) before merge. The gate keeps the status check
+          `quality-gate/ai-review` pending until a review has run; it stays green for later commits.
+          Make that check required in branch protection to enforce it.
         type: boolean
         default: true
       # ---------------- Gate version ----------------
@@ -890,12 +893,12 @@ jobs:
           exit 0
 
   ai-review:
-    name: AI review
+    name: AI review (on request)
+    # Only when a repo member asks: tokens cost money, and a PR gets many commits before it is merged.
     if: >-
-      inputs.ai-review &&
-      (github.event_name == 'pull_request' ||
-       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
-        startsWith(github.event.comment.body, '/')))
+      inputs.ai-review && github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '/') &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -942,10 +945,24 @@ jobs:
           pr_code_suggestions.extra_instructions: >-
             Suggest fixes for the semantic rules (clear names, splitting functions, reusing existing helpers,
             moving I/O out of domain code). Do not suggest formatting changes; formatters handle those.
-          github_action_config.auto_review: 'true'
-          github_action_config.auto_describe: ${{ inputs.ai-auto-describe }}
-          github_action_config.auto_improve: ${{ inputs.ai-auto-improve }}
-          github_action_config.pr_actions: '["opened", "reopened", "ready_for_review", "synchronize"]'
+          # Nothing runs automatically; only the command in the comment.
+          github_action_config.auto_review: 'false'
+          github_action_config.auto_describe: 'false'
+          github_action_config.auto_improve: 'false'
+      - name: Mark the PR as AI-reviewed
+        if: steps.pragent.outcome == 'success' && startsWith(github.event.comment.body, '/review')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.issue.number }}
+        run: |
+          # The label records that a review ran; the status lets branch protection require it.
+          gh api "repos/$REPO/labels" -f name=ai-reviewed -f color=0e8a16 \
+              -f description="The AI review ran at least once on this PR" > /dev/null 2>&1 || true
+          gh api "repos/$REPO/issues/$PR/labels" -f "labels[]=ai-reviewed" > /dev/null
+          sha=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+          gh api "repos/$REPO/statuses/$sha" -f state=success -f context=quality-gate/ai-review \
+              -f description="AI review ran" > /dev/null
       - name: Report if the AI was unavailable
         if: steps.pragent.outcome == 'failure'
         run: |
@@ -993,6 +1010,13 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           DOCS: https://github.com/${{ inputs.gate-repository }}/blob/${{ inputs.gate-ref }}/docs/code-quality.md
           BLOCK_DEBT: ${{ inputs.block-debt-increase }}
+          AI_ON: ${{ inputs.ai-review }}
+          REQUIRE_AI: ${{ inputs.require-ai-review }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           . .qg/scripts/gate-lib.sh
           cat qg-debt/*.tsv 2>/dev/null | sort > qg-debt-current.tsv || true
@@ -1010,6 +1034,28 @@ jobs:
                 else "✅ no block findings" end) |"' <<< "$NEEDS")
           blocked=$(jq '[to_entries[] | select(.key != "detect")
             | select(.value.outputs.blocked == "true" or (.value.result != "success" and .value.result != "skipped"))] | length' <<< "$NEEDS")
+          # AI review: on request; when required, it must have run once on this PR (label ai-reviewed).
+          ai_line=""
+          if [ "$AI_ON" = true ] && [ "$REQUIRE_AI" = true ]; then
+            who=$(gh api "repos/$REPO/issues/$PR/events" --paginate \
+                    --jq '.[] | select(.event == "labeled" and .label.name == "ai-reviewed") | .actor.login' 2>/dev/null | tail -1 || true)
+            perm=none
+            [ -n "$who" ] && perm=$(gh api "repos/$REPO/collaborators/$who/permission" --jq .permission 2>/dev/null || echo none)
+            if jq -e 'index("ai-reviewed")' <<< "$LABELS" > /dev/null && \
+               { [ "$who" = "github-actions[bot]" ] || [[ " $OVERRIDE_PERMISSIONS " == *" $perm "* ]]; }; then
+              state=success; desc="AI review ran"; ai_line="🤖 AI review: ✅ ran on this PR."
+            elif [ "$ENFORCE" = true ]; then
+              state=pending; desc="Comment /review to run the AI review (required before merge)"
+              ai_line="🤖 AI review: ⏳ not run yet. Comment \`/review\` once before merge (required)."
+            else
+              state=success; desc="Not run yet (required once enforce is on)"
+              ai_line="🤖 AI review: not run yet. Comment \`/review\` when the PR is ready; it will be required before merge once enforce is on."
+            fi
+            gh api "repos/$REPO/statuses/$HEAD_SHA" -f state="$state" -f context=quality-gate/ai-review \
+                -f description="$desc" > /dev/null || echo "::warning::Could not set the AI review status (needs statuses: write)."
+          elif [ "$AI_ON" = true ]; then
+            ai_line="🤖 AI review: comment \`/review\` (or \`/improve\`, \`/ask ...\`) to run it."
+          fi
           debt=$(debt_report qg-debt-current.tsv qg-baseline/debt.tsv; echo "DELTA=$DEBT_DELTA")
           delta=$(tail -1 <<< "$debt" | cut -d= -f2); debt=$(sed '$d' <<< "$debt")
           debt_note=""
@@ -1036,6 +1082,7 @@ jobs:
             echo
             echo "Findings on the changed lines are posted as review comments; warnings never block."
             echo
+            [ -n "$ai_line" ] && { echo "$ai_line"; echo; }
             echo "$debt"
             echo
             [ -n "$debt_note" ] && { echo "$debt_note"; echo; }
