@@ -1,15 +1,13 @@
 # Quality gate: every check lives in the shared gate (https://github.com/stasshy/quality-gate).
-# This file only calls it and sets this repo's limits.
+# This file only calls its two actions and sets this repo's limits.
 name: Quality gate
 
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled, review_requested]
   push:                   # saves the whole repository's technical-debt report; PRs compare against it
     branches: [main]
-  issue_comment:          # the AI review runs on request: comment /review, /improve, /describe or /ask
-    types: [created]
 
 permissions:
   contents: read
@@ -18,27 +16,43 @@ permissions:
   actions: read           # lets a PR read the debt report saved by the last push
   statuses: write         # the quality-gate/ai-review status (AI review ran before merge)
 
-concurrency:
-  group: quality-gate-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  gate:
-    uses: stasshy/quality-gate/.github/workflows/gate.yml@v1
-    with:
-      gate-ref: v1
-      # Per-repo settings (defaults shown). Uncomment and change the ones this repo needs;
-      # company policy (line length, naming, which rules block) is fixed in the gate.
-      # max-nesting: 4          # control depth: nested if/for/while blocks per function
-      # max-complexity: 10
-      # max-params: 5
-      # max-statements: 50
-      # max-file-lines: 500
-      # size-limits-block: false
-      # block-debt-increase: false  # true = a PR may not increase the whole repo's debt
-      # pr-size-warn: 400
-      # pr-size-block: 1000
-      # coverage-min: 80
-      # require-ai-review: true   # one /review before merge (make quality-gate/ai-review a required check)
-    secrets:
-      AI_API_KEY: ${{ secrets.GEMINI_KEY }}
+  # Static analysis: runs automatically on every PR update and every push to main.
+  checks:
+    name: quality-gate
+    if: github.event.action != 'review_requested'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    concurrency:
+      group: quality-gate-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: stasshy/quality-gate@v1
+        with:
+          ai-reviewer: qg-ai-reviewer
+          # Per-repo settings (defaults shown). Uncomment and change the ones this repo needs;
+          # company policy (line length, naming, which rules block) is fixed in the gate.
+          # max-nesting: 4          # control depth: nested if/for/while blocks per function
+          # max-complexity: 10
+          # max-params: 5
+          # max-statements: 50
+          # max-file-lines: 500
+          # size-limits-block: false
+          # block-debt-increase: false  # true = a PR may not increase the whole repo's debt
+          # pr-size-warn: 400
+          # pr-size-block: 1000
+          # coverage-min: 80
+          # require-ai-review: true   # one AI review before merge (make quality-gate/ai-review a required check)
+
+  # AI review: only on request, when qg-ai-reviewer is requested as a reviewer (re-request to run it again).
+  ai-review:
+    name: ai-review
+    if: github.event.action == 'review_requested' && github.event.requested_reviewer.login == 'qg-ai-reviewer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: stasshy/quality-gate/ai-review@v1
+        with:
+          reviewer: qg-ai-reviewer
+          api-key: ${{ secrets.GEMINI_KEY }}
+          bot-token: ${{ secrets.AI_REVIEWER_TOKEN }}   # optional: comments come from qg-ai-reviewer

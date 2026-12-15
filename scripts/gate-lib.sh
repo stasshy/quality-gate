@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
-# Shared bash helpers for the gate's steps (no tool logic here). Sourced as:  . .qg/scripts/gate-lib.sh
+# Shared bash helpers for the gate's steps (no tool logic here). Sourced as:  . "$QG_HOME/scripts/gate-lib.sh"
 #
 # Every tool scans the whole repository once and saves its raw output. The same output feeds:
 #   - comment_on_pr: review comments on the PR, keeping only findings on changed lines, and
 #   - debt_*:        the technical-debt count, which keeps every finding everywhere.
 # A debt row is one finding:  <job> TAB <tool>/<rule> TAB <file>
-# Each job writes qg-debt/<job>.tsv; the decision job adds them up and compares with main's saved report.
+# Rows go to $QG_TMP/debt/<area>.tsv; the summary step adds them up and compares with main's saved report.
+# Temporary files live outside the checkout ($QG_TMP), so no tool scans them.
 
-DEBT_FILE="${DEBT_FILE:-qg-debt/${DEBT_JOB:-other}.tsv}"
-mkdir -p "$(dirname "$DEBT_FILE")"
+QG_TMP="${QG_TMP:-${RUNNER_TEMP:-/tmp}/qg}"
+DEBT_FILE="$QG_TMP/debt/${DEBT_JOB:-other}.tsv"
+mkdir -p "$QG_TMP/debt"
+
+# A blocking group found something: record it (the summary decides whether the PR is blocked).
+mark_blocked() {
+  echo "${DEBT_JOB:-other}	$1" >> "$QG_TMP/blocked.tsv"
+  echo "::warning title=Block findings (${DEBT_JOB:-other})::$1: see the review comments."
+}
 
 # reviewdog with the gate's settings. Does nothing outside pull requests (pushes only count debt).
 # The step's block/warn group is chosen with -fail-level (error = block group, none = warn group).
@@ -35,7 +43,7 @@ debt_rdjson() {
 # SARIF (Semgrep, gitleaks, jscpd, CodeQL):  debt_sarif TOOL FILE
 debt_sarif() {
   [ -s "$2" ] || return 0
-  jq -r '.runs[]?.results[]? | [(.ruleId // "unknown" | sub("^qg\\.configs\\."; "")),
+  jq -r '.runs[]?.results[]? | [(.ruleId // "unknown" | sub("^.*configs\\."; "")),
                                  (.locations[0].physicalLocation.artifactLocation.uri // "-")] | @tsv' "$2" \
     | _debt_rows "$1"
 }

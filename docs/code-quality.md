@@ -12,13 +12,13 @@ tool's own documentation for that rule.
 - **Block or Warn.** Each check runs in two groups. *Block* findings make the job report "block
   findings"; *Warn* findings are comments only.
 - **Shadow mode first.** While `enforce` is `false` (the default), nothing fails: the summary comment
-  says what *would* block. With `enforce: true`, a Block finding fails the PR's `gate / decision`
+  says what *would* block. With `enforce: true`, a Block finding fails the PR's `quality-gate`
   check, which branch protection can require.
 - **Formatting** findings come as one-click suggested fixes in the review.
 
 ## Company policy (fixed)
 
-Set in the gate's `gate.yml` (`env:`) and config files. Projects cannot change these.
+Set in the gate's [`configs/policy.env`](../configs/policy.env) and tool config files. Projects cannot change these.
 
 | Policy | Value |
 | --- | --- |
@@ -32,7 +32,7 @@ Set in the gate's `gate.yml` (`env:`) and config files. Projects cannot change t
 
 ## Per-repo settings
 
-Set under `with:` in the project's `.github/workflows/quality-gate.yml`. The installer writes them as
+Set under `with:` of the `stasshy/quality-gate@v1` step in the project's `.github/workflows/quality-gate.yml`. The installer writes them as
 comments with their defaults.
 
 | Input | Default | Meaning |
@@ -49,8 +49,8 @@ comments with their defaults.
 | `coverage` / `coverage-min` | `true` / 80 | Python tests with coverage of changed lines |
 | `codeql` | `true` | CodeQL (private repos need GitHub Advanced Security) |
 | `python-install-command` | auto | How to install the project's Python dependencies |
-| `ai-review` | `true` | Allow the AI review on request (`/review` etc.) |
-| `require-ai-review` | `true` | One `/review` before merge (status `quality-gate/ai-review`) |
+| `require-ai-review` | `true` | One AI review before merge (status `quality-gate/ai-review`) |
+| `ai-reviewer` | `qg-ai-reviewer` | Login of the AI reviewer account (shown in the summary) |
 | `ai-model`, `ai-provider`, `ai-fallback-models` | Gemini 3.8 Flash | AI model |
 
 Architecture rules belong to the project and use each tool's own config file:
@@ -123,17 +123,18 @@ also counts **every** finding in the repository:
 
 ## AI review
 
-PR-Agent reviews the semantic rules in [`configs/ai-rules.md`](../configs/ai-rules.md): meaningful names,
-single responsibility, wrong layer, docstring accuracy, duplicated helpers and the Zen of Python.
+The separate `stasshy/quality-gate/ai-review@v1` action runs PR-Agent on the semantic rules in
+[`configs/ai-rules.md`](../configs/ai-rules.md): meaningful names, single responsibility, wrong layer,
+docstring accuracy, duplicated helpers and the Zen of Python.
 
-- **On request only.** A repo member comments `/review`, `/improve`, `/describe` or `/ask "..."` on the PR.
-  It does not run on every commit.
-- **Once before merge.** With `require-ai-review` (default on), a successful `/review` labels the PR
-  `ai-reviewed` and turns the status check `quality-gate/ai-review` green. It stays green for later
-  commits. While `enforce` is on and no review has run, the check is pending; make it a required check
-  to block the merge.
-- It comments and suggests fixes, and never blocks on its findings. A project can replace the rules with
-  `.github/quality-gate/ai-rules.md`.
+- **On request only, like Copilot.** Request the AI reviewer account (for example `qg-ai-reviewer`) in
+  the PR's Reviewers menu; re-request it to run again. It does not run on commits.
+- **Once before merge.** With `require-ai-review` (default on), a review labels the PR `ai-reviewed` and
+  turns the status check `quality-gate/ai-review` green; it stays green for later commits. While
+  `enforce` is on and no review has run, the check is pending; make it a required check to block the merge.
+- It comments, and never blocks on its findings. A project can replace the rules with
+  `.github/quality-gate/ai-rules.md`. The AI action's inputs: `api-key`, `reviewer`, `bot-token`,
+  `provider`, `model`, `fallback-models`.
 
 ## Disagreeing with a finding
 

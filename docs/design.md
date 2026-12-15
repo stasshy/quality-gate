@@ -1,8 +1,8 @@
 # Design: why the gate is built this way
 
 This page records the December 2026 redesign of the gate, which followed a code review of the first
-version, the technical-debt tracking added after a second review point, and the cost review and
-on-request AI review that followed a third.
+version, the technical-debt tracking added after a second review point, the cost review and on-request
+AI review that followed a third, and the action packaging that followed a fourth.
 
 ## The review
 
@@ -23,20 +23,28 @@ on-request AI review that followed a third.
    should not run on every commit of a PR, because that is expensive. It should run on request, with a
    gate such as "it ran once before merge".
 
+7. **Reusable, not single-shot:**
+   - give the repository the action format and metadata, so projects use it with a plain `uses:`;
+   - work on the ruleset, not on execution; call SonarQube and handle its answer;
+   - separate the static analysis, which always runs automatically, from the AI tools, which run on
+     request;
+   - find out whether PR-Agent can be requested on a PR the way Copilot is.
+
 ## What changed
 
 | Before | After |
 | --- | --- |
 | About 15 Python modules (`tools/quality_gate/`) ran the tools, converted their output, filtered changed lines, classified findings and posted comments | No gate code. Each tool runs in a bash step or a Marketplace action; **reviewdog** posts the findings on changed lines |
 | A rule catalog (`quality-gate.yml`) from which Python generated each tool's config | Each tool's own config file (`configs/ruff.toml`, `node/eslint.config.mjs`, `configs/clang-tidy.yaml`, …) plus environment variables |
-| Per-repo overrides of any rule in the project's `quality-gate.yml` | **Two levels:** company policy fixed in `gate.yml`'s `env:`; per-repo limits as workflow **inputs** (`max-nesting`, `max-complexity`, …) |
+| Per-repo overrides of any rule in the project's `quality-gate.yml` | **Two levels:** company policy fixed in `configs/policy.env`; per-repo limits as action **inputs** (`max-nesting`, `max-complexity`, …) |
+| A reusable workflow called at job level | Two actions with Marketplace metadata, used as steps (`uses: stasshy/quality-gate@v1`, `.../ai-review@v1`) |
 | Warn/Block decided per finding by `classify.py` | Each check runs as a *block* group and a *warn* group. The block group's step fails on findings; `enforce` decides whether that fails the PR |
 | Custom detection of changed languages, compile databases, SARIF conversion | Marketplace actions: `dorny/paths-filter`, `actions/dependency-review-action`, `pypa/gh-action-pip-audit`, `github/codeql-action`, `marocchino/sticky-pull-request-comment`, `reviewdog/action-setup` |
 | Comments in one house format (Why / Fix / Read more) | Each tool's own message and rule link; formatting as one-click suggested fixes; one summary comment per PR |
 | A generated docs page and generated AGENTS.md / Copilot instructions | One hand-written [code quality guide](code-quality.md) |
 | Python cycle detection and PR checks written in Python | pylint `cyclic-import`, dependency-cruiser, import-linter; the PR checks with no existing tool (size, new dependencies, binaries, tests, file length, header guards) are short bash steps |
 
-**Unchanged:** the reusable workflow and the one-file setup in each project, the tools themselves, checking
+**Unchanged:** the one-file setup in each project, the tools themselves, checking
 only changed lines, shadow mode, the override labels, the AI review with PR-Agent, and `install.sh`.
 
 ## Technical debt (review point 5)
@@ -54,18 +62,36 @@ only changed lines, shadow mode, the override labels, the AI review with PR-Agen
   with `--warnings-as-errors` marking the blocking checks. The cpp-linter action reports only pass/fail,
   not the findings themselves, so it could not count debt.
 
-## AI review on request (review point 6)
+## Packaging and AI on request (review points 6 and 7)
 
-- PR-Agent no longer runs automatically. It runs when a repo member (owner, member or collaborator)
-  comments `/review`, `/improve`, `/describe` or `/ask "..."` on a PR. Comments by others are ignored, so
-  outsiders cannot spend the token budget.
-- A successful `/review` adds the label `ai-reviewed` and sets the commit status `quality-gate/ai-review`.
-  On every later push, the `decision` job sets that status again from the label. So one review counts
-  until merge, however many fix-up commits follow.
-- With `require-ai-review` (default on) and `enforce`, the status stays *pending* until a review ran.
-  Making `quality-gate/ai-review` a required check in branch protection turns that into a merge gate.
-  In shadow mode the status is green with a note. The label counts only when the gate's bot or a
-  maintainer added it.
+- **Two actions, one repository.** `action.yml` at the root is the static gate (`uses:
+  stasshy/quality-gate@v1`), with Marketplace metadata (name, description, branding).
+  `ai-review/action.yml` is the AI review (`uses: stasshy/quality-gate/ai-review@v1`). Static analysis
+  runs on every PR update and push. The AI review only runs on request. The reusable workflow
+  (`gate.yml`) is gone.
+- **The ruleset is the product.** Company policy is one file, [`configs/policy.env`](../configs/policy.env)
+  (style, which rules block, licences, who may override), plus each tool's config. Running the tools is a
+  sequence of short, standard bash steps. Because an action's own files are available to it, the gate
+  no longer checks out its own repository.
+- **Requested like Copilot.** GitHub sends a `review_requested` event when someone is requested as a
+  reviewer. PR-Agent's GitHub Action already treats `review_requested` as a trigger: it is in its default
+  `pr_actions` list, and on it PR-Agent runs its automatic review. The project's workflow runs the AI job
+  only when the requested reviewer is the AI reviewer account. GitHub only allows requesting people with
+  write access, so that account (a "machine user") is invited as a collaborator. Re-requesting it (↻)
+  runs the review again.
+- **Looks like Copilot.** With that account's token (`AI_REVIEWER_TOKEN`), PR-Agent posts as the account,
+  and the account submits a review. That answers the request and shows under Reviewers. Without the
+  token, comments come from github-actions and the request is removed afterwards.
+- **Once before merge.** The AI action adds the label `ai-reviewed` and sets the status
+  `quality-gate/ai-review`. On every later push, the static action sets that status again from the
+  label. The label counts only when the bot, the AI reviewer account or a maintainer added it.
+- **SonarQube: not yet.** Calling SonarQube and handling its quality-gate answer is the next step, once
+  the SonarQube edition is chosen. The free self-hosted Community Build cannot analyse pull requests.
+  SonarQube Cloud or the Developer Edition can. The ruleset would then live as SonarQube quality profiles
+  and a quality gate, and the action would read SonarQube's result instead of running the linters.
+- **Trade-off.** An action's steps run in one job, so the languages are checked one after another
+  instead of in parallel jobs. A run takes about as long overall (no per-job setup), and the repository
+  is checked out once.
 
 ## Cost comparison (December 2026)
 
@@ -86,16 +112,16 @@ Public list prices, December 2026. Check the vendors' pages before deciding.
 | GitHub Copilot code review | about $0.25 average per review at the "lite" effort level, $1.50 at "balanced" (plus Copilot seats) |
 | CodeRabbit and similar | about $1–3 per review (per the reviewer's note) |
 
-Example: 100 PRs a month with one `/review` and one `/improve` each is 200 requests, about **$6 a month**
-with PR-Agent at 2027 prices. Running automatically on every push (say 6 pushes per PR, review plus
-improve) would be about 1,200 requests, around $36. The token estimates are assumptions: the PR-Agent
+Example: 100 PRs a month with two AI reviews each is 200 requests, about **$6 a month** with PR-Agent
+at 2027 prices. Running automatically on every push (say 6 pushes per PR, review plus improve) would be
+about 1,200 requests, around $36. The token estimates are assumptions: the PR-Agent
 step log shows the real token counts of a run, so measure them on a few real PRs.
 
 ## How the two levels work
 
-- **Company policy** lives in `gate.yml` under `env:`. Examples: `LINE_LENGTH`, `QUOTE_STYLE`,
-  `PY_BLOCK_RULES`, `CPP_BLOCK_CHECKS`, `LICENSE_DENY`. A calling workflow cannot set a reusable
-  workflow's `env`, so projects cannot change these. Changing one is a commit to the gate, and every
+- **Company policy** lives in `configs/policy.env`. Examples: `LINE_LENGTH`, `QUOTE_STYLE`,
+  `PY_BLOCK_RULES`, `CPP_BLOCK_CHECKS`, `LICENSE_DENY`. The action loads it itself and it is not an
+  input, so projects cannot change these. Changing one is a commit to the gate, and every
   project on `@v1` gets it with its next PR.
 - **Per-repo settings** are the workflow's `inputs:`. The gate turns them into environment variables
   (`MAX_NESTING`, `MAX_COMPLEXITY`, …), which each tool reads natively:

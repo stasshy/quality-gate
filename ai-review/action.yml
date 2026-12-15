@@ -1,0 +1,132 @@
+name: Code Quality Gate · AI review on request
+description: >-
+  Runs PR-Agent on a pull request when a bot account is requested as a reviewer, like requesting a
+  review from Copilot. Reviews the company's semantic rules and records that the review ran.
+author: stasshy
+branding:
+  icon: message-circle
+  color: purple
+
+# Usage (in a job that runs on `pull_request: types: [review_requested]`):
+#   - uses: stasshy/quality-gate/ai-review@v1
+#     with:
+#       api-key: ${{ secrets.GEMINI_KEY }}
+#       reviewer: qg-ai-reviewer                       # the bot account to request
+#       bot-token: ${{ secrets.AI_REVIEWER_TOKEN }}    # optional: comments come from the bot
+#
+# The bot is a GitHub account (a "machine user") with write access to the repository, because GitHub only
+# lets you request reviews from people who can write. Requesting it starts this review; re-requesting it
+# (the ↻ button next to its name) runs it again. Nothing runs on ordinary commits.
+
+inputs:
+  api-key:
+    description: API key of the AI provider.
+    required: true
+  reviewer:
+    description: GitHub login of the bot account that is requested as reviewer.
+    default: qg-ai-reviewer
+  bot-token:
+    description: >-
+      Optional token of the bot account (fine-grained: Pull requests and Issues read/write, Contents read).
+      With it, the review comments come from the bot and its review shows in the Reviewers list, like
+      Copilot's. Without it, comments come from github-actions and the review request is removed afterwards.
+    default: ''
+  provider:
+    description: gemini, anthropic or openai.
+    default: gemini
+  model:
+    description: Model name in PR-Agent/LiteLLM format.
+    default: gemini/gemini-3.8-flash
+  fallback-models:
+    description: JSON list of models to try if the main one is unavailable.
+    default: '[]'
+  github-token:
+    description: Token for the label, the status and removing the review request.
+    default: ${{ github.token }}
+
+outputs:
+  ran:
+    description: true if the AI review ran.
+    value: ${{ steps.done.outputs.ran }}
+
+runs:
+  using: composite
+  steps:
+    - name: Is the AI reviewer requested?
+      id: requested
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        ACTION: ${{ github.event.action }}
+        REQUESTED: ${{ github.event.requested_reviewer.login }}
+        REVIEWER: ${{ inputs.reviewer }}
+        KEY: ${{ inputs.api-key }}
+      run: |
+        if [ "$EVENT" != pull_request ] || [ "$ACTION" != review_requested ] || [ "$REQUESTED" != "$REVIEWER" ]; then
+          echo "Not a review request for $REVIEWER ($EVENT/$ACTION/$REQUESTED); nothing to do."
+          echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+        fi
+        if [ -z "$KEY" ]; then
+          echo "::warning title=AI review::No API key was passed (secret missing?); AI review skipped."
+          echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+        fi
+        echo "run=true" >> "$GITHUB_OUTPUT"
+
+    - name: Load the semantic rules (company rules, or the project's own)
+      id: rules
+      if: steps.requested.outputs.run == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        rules=$(gh api "repos/$REPO/contents/.github/quality-gate/ai-rules.md?ref=$SHA" --jq .content 2>/dev/null | base64 -d 2>/dev/null || true)
+        [ -n "$rules" ] || rules=$(cat "$GITHUB_ACTION_PATH/../configs/ai-rules.md")
+        { echo 'text<<QG_EOF'; echo "$rules"; echo 'QG_EOF'; } >> "$GITHUB_OUTPUT"
+
+    - name: PR-Agent review
+      if: steps.requested.outputs.run == 'true'
+      uses: the-pr-agent/pr-agent@main
+      env:
+        GITHUB_TOKEN: ${{ inputs.bot-token != '' && inputs.bot-token || inputs.github-token }}
+        config.model: ${{ inputs.model }}
+        config.fallback_models: ${{ inputs.fallback-models }}
+        config.custom_model_max_tokens: '200000'
+        GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ inputs.provider == 'gemini' && inputs.api-key || '' }}
+        ANTHROPIC.KEY: ${{ inputs.provider == 'anthropic' && inputs.api-key || '' }}
+        OPENAI.KEY: ${{ inputs.provider == 'openai' && inputs.api-key || '' }}
+        pr_reviewer.extra_instructions: ${{ steps.rules.outputs.text }}
+        pr_reviewer.num_max_findings: '8'
+        # PR-Agent handles the review_requested event itself: it runs its review on that action only.
+        github_action_config.pr_actions: '["review_requested"]'
+        github_action_config.auto_review: 'true'
+        github_action_config.auto_describe: 'false'
+        github_action_config.auto_improve: 'false'
+
+    - name: Record the review and close the request
+      id: done
+      if: steps.requested.outputs.run == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        BOT_TOKEN: ${{ inputs.bot-token }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        SHA: ${{ github.event.pull_request.head.sha }}
+        REVIEWER: ${{ inputs.reviewer }}
+      run: |
+        # The label records that a review ran on this PR; the status lets branch protection require it.
+        gh api "repos/$REPO/labels" -f name=ai-reviewed -f color=0e8a16 \
+            -f description="The AI review ran at least once on this PR" > /dev/null 2>&1 || true
+        gh api "repos/$REPO/issues/$PR/labels" -f "labels[]=ai-reviewed" > /dev/null
+        gh api "repos/$REPO/statuses/$SHA" -f state=success -f context=quality-gate/ai-review \
+            -f description="AI review ran" > /dev/null
+        if [ -n "$BOT_TOKEN" ]; then
+          # Like Copilot: the bot submits a review, which answers the request and shows under Reviewers.
+          GH_TOKEN="$BOT_TOKEN" gh api "repos/$REPO/pulls/$PR/reviews" -f event=COMMENT \
+              -f body="AI review done (see the comments above). Re-request me to review again." > /dev/null
+        else
+          gh api -X DELETE "repos/$REPO/pulls/$PR/requested_reviewers" -f "reviewers[]=$REVIEWER" > /dev/null || true
+        fi
+        echo "ran=true" >> "$GITHUB_OUTPUT"

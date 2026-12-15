@@ -1,5 +1,5 @@
-# Tests for the gate itself: workflow syntax (with shellcheck on every run: block), the installer,
-# and the gate's bash steps run against a small sample PR (PR comments and debt counting).
+# Tests for the gate itself: workflow syntax, shellcheck of every step of the two actions, the installer,
+# and the static action's bash steps run against a small sample PR (PR comments and debt counting).
 name: CI
 
 on:
@@ -19,31 +19,38 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Lint workflows (actionlint + shellcheck)
+      - name: Lint workflows and the actions' bash steps
         run: |
-          pip install -q shellcheck-py==0.11.0.1
+          pip install -q shellcheck-py==0.11.0.1 pyyaml==6.0.3
           curl -sSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
             | tar xz actionlint
           ./actionlint .github/workflows/*.yml templates/caller-workflow.yml
-      - name: Lint and test the installer
-        run: |
+          python tests/shellcheck_actions.py
           shellcheck install.sh
           shellcheck -s bash scripts/gate-lib.sh tests/sample-pr.sh
+      - name: Test the installer
+        run: |
           tmp=$(mktemp -d) && cd "$tmp" && git init -q -b main && git remote add origin https://github.com/o/r.git
           bash "$GITHUB_WORKSPACE/install.sh"
           diff "$GITHUB_WORKSPACE/templates/caller-workflow.yml" .github/workflows/quality-gate.yml
           bash "$GITHUB_WORKSPACE/install.sh" --no-ai --no-codeql --enforce
           grep -q 'codeql: false' .github/workflows/quality-gate.yml
           grep -q 'enforce: true' .github/workflows/quality-gate.yml
+          if grep -q 'ai-review' .github/workflows/quality-gate.yml; then exit 1; fi
           "$GITHUB_WORKSPACE/actionlint" .github/workflows/quality-gate.yml
-      - name: Run the gate's Python steps on a sample PR
+      - name: Run the static action's steps on a sample PR
         run: |
-          pip install -q -r configs/python-tools.txt pyyaml==6.0.3
+          pip install -q -r configs/python-tools.txt
           curl -sSL https://github.com/reviewdog/reviewdog/releases/download/v0.21.3/reviewdog_0.21.3_Linux_x86_64.tar.gz \
             | tar xz -C /usr/local/bin reviewdog
+          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            | tar xz -C /usr/local/bin gitleaks
+          pip install -q -r configs/semgrep.txt && npm ci --prefix node --no-audit --no-fund
           bash tests/sample-pr.sh /tmp/sample
-          python tests/run_local.py /tmp/sample python | tee /tmp/run.log
-          grep -q 'bare-except' /tmp/run.log           # a block rule fired
-          grep -q 'too-many-nested-blocks' /tmp/run.log  # a per-repo limit fired
-          if grep -q 'start:{line:[1-5] ' /tmp/run.log; then exit 1; fi  # no comments on the unchanged lines 1-5 ...
-          [ "$(grep -c bare-except /tmp/sample/qg-debt/python.tsv)" -eq 2 ]  # ... but their finding is counted as debt
+          python tests/run_local.py /tmp/sample | tee /tmp/run.log
+          tmp=$(sed -n 's/^QG_TMP=//p' /tmp/run.log)
+          grep -q 'bare-except' /tmp/run.log                                   # a block rule fired
+          grep -q 'too-many-nested-blocks' /tmp/run.log                        # a per-repo limit fired
+          if grep -q 'start:{line:[1-5] ' /tmp/run.log; then exit 1; fi        # no comments on the unchanged lines 1-5 ...
+          [ "$(grep -c bare-except "$tmp/debt/python.tsv")" -eq 2 ]            # ... but their finding is counted as debt
+          grep -q '🔴 block findings: .*ruff' "$tmp/summary.md"                 # the summary names the blocking check

@@ -1,6 +1,6 @@
 // Company ESLint config (TypeScript/React). Rule severity is the gate's severity:
 //   'error' -> Block finding (fails the PR when enforce is on), 'warn' -> comment only.
-// Per-repo limits come from environment variables that gate.yml sets from the workflow inputs.
+// Per-repo limits come from environment variables that the action sets from its inputs.
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 import reactHooks from 'eslint-plugin-react-hooks';

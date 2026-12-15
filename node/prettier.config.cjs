@@ -1,4 +1,4 @@
-// Company Prettier settings, read from gate.yml's company-policy environment variables.
+// Company Prettier settings, read from the company-policy environment variables (configs/policy.env).
 module.exports = {
   printWidth: Number(process.env.LINE_LENGTH || 100),
   tabWidth: Number(process.env.INDENT_WIDTH || 2),

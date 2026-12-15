@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Add the quality gate to a repository: writes .github/workflows/quality-gate.yml and, if you give it,
-# stores your Google Gemini API key as the repository secret GEMINI_KEY (for the AI review).
+# Add the quality gate to a repository: writes .github/workflows/quality-gate.yml, which uses the gate's
+# two actions (static checks on every PR; AI review when the AI reviewer account is requested), and, if
+# you give it, stores your Google Gemini API key as the repository secret GEMINI_KEY.
 #
 # Usage, from inside the project folder (no download needed, the workflow is inside this file):
 #   bash install.sh --key           asks for the Gemini API key (hidden) and stores it as GEMINI_KEY
@@ -8,6 +9,7 @@
 #   bash install.sh                 only the workflow file; add the key on GitHub yourself later
 #   bash install.sh --enforce       Block findings fail the PR check (default: shadow mode, report only)
 #   bash install.sh --no-ai         no AI review, no key needed
+#   bash install.sh --ai-reviewer NAME   GitHub login of the AI reviewer account (default: qg-ai-reviewer)
 #   bash install.sh --no-codeql     no CodeQL (needed for private repos without GitHub Advanced Security;
 #                                   chosen automatically when the GitHub CLI says the repo is private)
 #   bash install.sh --branch dev    PRs into `dev` instead of the default branch
@@ -22,10 +24,15 @@
 # Without it the script does not ask for the key; it prints the link where you paste it yourself.
 # The key is never written to a file.
 #
+# The AI reviewer: a second GitHub account (e.g. qg-ai-reviewer) with write access to the repository.
+# Requesting it as a reviewer on a PR runs the AI review. Optional secret AI_REVIEWER_TOKEN (a token of
+# that account) makes the comments come from it, like Copilot's.
+#
 # Run it inside a git clone (git clone https://github.com/OWNER/REPO.git), not a "Download ZIP" folder.
 set -euo pipefail
 
-GATE="stasshy/quality-gate/.github/workflows/gate.yml@v1"
+GATE="stasshy/quality-gate"
+REVIEWER="qg-ai-reviewer"
 FILE=".github/workflows/quality-gate.yml"
 KEY_URL="https://aistudio.google.com/apikey"
 ENFORCE=false
@@ -43,9 +50,10 @@ while [ $# -gt 0 ]; do
     --enforce) ENFORCE=true ;;
     --no-ai) AI=false ;;
     --no-codeql) CODEQL=false ;;
+    --ai-reviewer) REVIEWER="${2:?--ai-reviewer needs a GitHub login}"; shift ;;
     --branch) BRANCH="${2:?--branch needs a name}"; shift ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
-    *) echo "Unknown option: $1 (use --key, --enforce, --no-ai, --no-codeql, --branch NAME or --help)" >&2; exit 2 ;;
+    -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
+    *) echo "Unknown option: $1 (use --key, --enforce, --no-ai, --ai-reviewer NAME, --no-codeql, --branch NAME or --help)" >&2; exit 2 ;;
   esac
   shift
 done
@@ -83,17 +91,15 @@ fi
 mkdir -p .github/workflows
 cat > "$FILE" <<EOF
 # Quality gate: every check lives in the shared gate (https://github.com/stasshy/quality-gate).
-# This file only calls it and sets this repo's limits.
+# This file only calls its two actions and sets this repo's limits.
 name: Quality gate
 
 on:
   pull_request:
     branches: [$BRANCH]
-    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled, review_requested]
   push:                   # saves the whole repository's technical-debt report; PRs compare against it
     branches: [$BRANCH]
-  issue_comment:          # the AI review runs on request: comment /review, /improve, /describe or /ask
-    types: [created]
 
 permissions:
   contents: read
@@ -102,36 +108,54 @@ permissions:
   actions: read           # lets a PR read the debt report saved by the last push
   statuses: write         # the quality-gate/ai-review status (AI review ran before merge)
 
-concurrency:
-  group: quality-gate-\${{ github.event_name }}-\${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  gate:
-    uses: $GATE
-    with:
-      gate-ref: v1
-      # Per-repo settings (defaults shown). Uncomment and change the ones this repo needs;
-      # company policy (line length, naming, which rules block) is fixed in the gate.
-      # max-nesting: 4          # control depth: nested if/for/while blocks per function
-      # max-complexity: 10
-      # max-params: 5
-      # max-statements: 50
-      # max-file-lines: 500
-      # size-limits-block: false
-      # block-debt-increase: false  # true = a PR may not increase the whole repo's debt
-      # pr-size-warn: 400
-      # pr-size-block: 1000
-      # coverage-min: 80
-      # require-ai-review: true   # one /review before merge (make quality-gate/ai-review a required check)
+  # Static analysis: runs automatically on every PR update and every push to $BRANCH.
+  checks:
+    name: quality-gate
+    if: github.event.action != 'review_requested'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    concurrency:
+      group: quality-gate-\${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: $GATE@v1
+        with:
+          ai-reviewer: $REVIEWER
+          # Per-repo settings (defaults shown). Uncomment and change the ones this repo needs;
+          # company policy (line length, naming, which rules block) is fixed in the gate.
+          # max-nesting: 4          # control depth: nested if/for/while blocks per function
+          # max-complexity: 10
+          # max-params: 5
+          # max-statements: 50
+          # max-file-lines: 500
+          # size-limits-block: false
+          # block-debt-increase: false  # true = a PR may not increase the whole repo's debt
+          # pr-size-warn: 400
+          # pr-size-block: 1000
+          # coverage-min: 80
+          # require-ai-review: true   # one AI review before merge (make quality-gate/ai-review a required check)
 EOF
-[ "$ENFORCE" = true ] && printf '      enforce: true\n' >> "$FILE"
-[ "$CODEQL" = true ] || printf '      codeql: false\n' >> "$FILE"
+[ "$ENFORCE" = true ] && printf '          enforce: true\n' >> "$FILE"
+[ "$CODEQL" = true ] || printf '          codeql: false\n' >> "$FILE"
 if [ "$AI" = true ]; then
-  # shellcheck disable=SC2016  # ${{ }} is GitHub syntax and must stay literal
-  printf '    secrets:\n      AI_API_KEY: ${{ secrets.GEMINI_KEY }}\n' >> "$FILE"
+  cat >> "$FILE" <<EOF
+
+  # AI review: only on request, when $REVIEWER is requested as a reviewer (re-request to run it again).
+  ai-review:
+    name: ai-review
+    if: github.event.action == 'review_requested' && github.event.requested_reviewer.login == '$REVIEWER'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: $GATE/ai-review@v1
+        with:
+          reviewer: $REVIEWER
+          api-key: \${{ secrets.GEMINI_KEY }}
+          bot-token: \${{ secrets.AI_REVIEWER_TOKEN }}   # optional: comments come from $REVIEWER
+EOF
 else
-  printf '      ai-review: false\n' >> "$FILE"
+  printf '          require-ai-review: false\n' >> "$FILE"
 fi
 echo "Created $FILE (PRs into '$BRANCH')"
 
@@ -174,6 +198,11 @@ if [ "$AI" = true ] && [ "$key_stored" = false ]; then
   echo "  - Settings > Secrets and variables > Actions > New repository secret"
   echo "    Name: GEMINI_KEY   Secret: your Gemini API key (get one at $KEY_URL)"
   echo "    $settings/secrets/actions/new"
+fi
+if [ "$AI" = true ]; then
+  echo "  - AI reviewer: a GitHub account named $REVIEWER (or pass --ai-reviewer NAME) with write access:"
+  echo "    $settings/access  (invite it as a collaborator, then accept the invite from that account)"
+  echo "    Optional: a token of that account as the secret AI_REVIEWER_TOKEN, so its comments come from it."
 fi
 echo "  - Settings > Actions > General > Workflow permissions > Read and write > Save"
 echo "    $settings/actions"
