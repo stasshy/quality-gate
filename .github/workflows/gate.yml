@@ -13,7 +13,10 @@
 #   - Company policy is fixed in `env:` below. Projects cannot change it.
 #   - Per-repo settings are the `inputs:`. Tools receive them as environment variables or
 #     command-line options.
-#   - reviewdog posts each tool's findings as review comments on the PR's changed lines.
+#   - Each tool scans the WHOLE repository once. Its output is used twice:
+#       PR comments:     reviewdog posts only the findings on lines the PR changed;
+#       technical debt:  every finding is counted (scripts/gate-lib.sh). A push to main saves the
+#                        count as a report; each PR's summary compares with main's latest report.
 #   - Each job runs its checks in two groups:
 #       block = blocking rules; the step fails when there are findings, and the job reports `blocked`.
 #       warn  = comments only; never fails.
@@ -50,6 +53,10 @@ on:
         default: 500
       size-limits-block:
         description: true = the size limits above block; false = they only warn.
+        type: boolean
+        default: false
+      block-debt-increase:
+        description: true = a PR that increases the whole repository's debt (vs main) is blocked; false = warning.
         type: boolean
         default: false
       pr-size-warn:
@@ -140,7 +147,7 @@ env:
   OVERRIDE_PERMISSIONS: admin maintain   # who may add the large-pr / deps-approved labels
   REVIEWDOG_VERSION: v0.21.3
   # ---------------- Per-repo settings, passed to the tools ----------------
-  ENFORCE: ${{ inputs.enforce }}
+  ENFORCE: ${{ inputs.enforce && github.event_name == 'pull_request' }}   # pushes to main never block
   MAX_COMPLEXITY: ${{ inputs.max-complexity }}
   MAX_NESTING: ${{ inputs.max-nesting }}
   MAX_PARAMS: ${{ inputs.max-params }}
@@ -148,35 +155,50 @@ env:
   MAX_FILE_LINES: ${{ inputs.max-file-lines }}
   SIZE_SEVERITY: ${{ inputs.size-limits-block && 'error' || 'warn' }}
   # ---------------- Run context ----------------
-  BASE: origin/${{ github.base_ref }}
+  IS_PR: ${{ github.event_name == 'pull_request' }}
+  BASE: origin/${{ github.base_ref || github.event.repository.default_branch }}
   REVIEWDOG_GITHUB_API_TOKEN: ${{ github.token }}
 
 jobs:
   detect:
     name: Detect languages
-    if: github.event_name == 'pull_request'
+    if: github.event_name != 'issue_comment'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      python: ${{ steps.filter.outputs.python }}
-      typescript: ${{ steps.filter.outputs.typescript }}
-      cpp: ${{ steps.filter.outputs.cpp }}
+      python: ${{ steps.filter.outputs.python || steps.present.outputs.python }}
+      typescript: ${{ steps.filter.outputs.typescript || steps.present.outputs.typescript }}
+      cpp: ${{ steps.filter.outputs.cpp || steps.present.outputs.cpp }}
       deps: ${{ steps.filter.outputs.deps }}
       codeql_languages: ${{ steps.codeql.outputs.languages }}
     steps:
+      # Pull request: run the jobs for the languages the PR changes.
       - uses: dorny/paths-filter@v4.0.3
         id: filter
+        if: github.event_name == 'pull_request'
         with:
           filters: |
             python: ['**/*.py']
             typescript: ['**/*.{ts,tsx,js,jsx,mjs,cjs}']
             cpp: ['**/*.{c,cc,cpp,cxx,h,hh,hpp,hxx}']
             deps: ['**/requirements*.txt', '**/pyproject.toml', '**/package.json', '**/package-lock.json', '**/vcpkg.json', '**/conanfile.*']
+      # Push to main: run every language the repository has, to count its whole debt.
+      - uses: actions/checkout@v5
+        if: github.event_name != 'pull_request'
+      - id: present
+        if: github.event_name != 'pull_request'
+        run: |
+          has() { git ls-files "$@" | grep -qv '^\.qg/' && echo true || echo false; }
+          {
+            echo "python=$(has '*.py')"
+            echo "typescript=$(has '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs')"
+            echo "cpp=$(has '*.c' '*.cc' '*.cpp' '*.cxx' '*.h' '*.hh' '*.hpp' '*.hxx')"
+          } >> "$GITHUB_OUTPUT"
       - id: codeql
         env:
-          PY: ${{ steps.filter.outputs.python }}
-          TS: ${{ steps.filter.outputs.typescript }}
-          CPP: ${{ steps.filter.outputs.cpp }}
+          PY: ${{ steps.filter.outputs.python || steps.present.outputs.python }}
+          TS: ${{ steps.filter.outputs.typescript || steps.present.outputs.typescript }}
+          CPP: ${{ steps.filter.outputs.cpp || steps.present.outputs.cpp }}
         run: |
           langs=()
           [ "$PY" = "true" ] && langs+=(python)
@@ -189,7 +211,9 @@ jobs:
     needs: detect
     if: needs.detect.outputs.python == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
+    env:
+      DEBT_JOB: python
     outputs:
       blocked: ${{ steps.result.outputs.blocked }}
     steps:
@@ -222,82 +246,100 @@ jobs:
             done
             if [ -f pyproject.toml ] && grep -q '^\[project\]' pyproject.toml; then pip install -q -e . || true; fi
           fi
-          git diff --name-only --diff-filter=ACMR "$BASE"...HEAD -- '*.py' > qg-py.txt
-          cat qg-py.txt
+          git ls-files '*.py' > qg-py-all.txt
+          if [ "$IS_PR" = true ]; then git diff --name-only --diff-filter=ACMR "$BASE"...HEAD -- '*.py' > qg-py.txt; else : > qg-py.txt; fi
+          echo "$(wc -l < qg-py-all.txt) Python files, $(wc -l < qg-py.txt) changed."
 
       - name: ruff (block rules)
         id: ruff_block
         continue-on-error: true
         run: |
-          mapfile -t files < qg-py.txt
-          [ ${#files[@]} -gt 0 ] || exit 0
+          . .qg/scripts/gate-lib.sh
           block="$PY_BLOCK_RULES"; [ "$SIZE_SEVERITY" = error ] && block="$block,$PY_SIZE_RULES"
           ruff check --config .qg/configs/ruff.toml --config "line-length=$LINE_LENGTH" \
               --config "lint.mccabe.max-complexity=$MAX_COMPLEXITY" --config "lint.pylint.max-args=$MAX_PARAMS" \
               --config "lint.pylint.max-statements=$MAX_STATEMENTS" --config "lint.pylint.max-nested-blocks=$MAX_NESTING" \
-              --select "$block" --force-exclude --exit-zero --output-format rdjson "${files[@]}" \
-            | jq '.diagnostics[].severity = "ERROR"' \
-            | reviewdog -f=rdjson -name="ruff" -reporter=github-pr-review -filter-mode=added -fail-level=error
+              --select "$block" --exit-zero --output-format rdjson . > qg-ruff-block.json
+          debt_rdjson ruff qg-ruff-block.json
+          jq '.diagnostics[].severity = "ERROR"' qg-ruff-block.json | comment_on_pr -f=rdjson -name="ruff" -fail-level=error
       - name: ruff (warn rules)
         run: |
-          mapfile -t files < qg-py.txt
-          [ ${#files[@]} -gt 0 ] || exit 0
+          . .qg/scripts/gate-lib.sh
           block="$PY_BLOCK_RULES"; [ "$SIZE_SEVERITY" = error ] && block="$block,$PY_SIZE_RULES"
           ruff check --config .qg/configs/ruff.toml --config "line-length=$LINE_LENGTH" \
               --config "lint.mccabe.max-complexity=$MAX_COMPLEXITY" --config "lint.pylint.max-args=$MAX_PARAMS" \
               --config "lint.pylint.max-statements=$MAX_STATEMENTS" --config "lint.pylint.max-nested-blocks=$MAX_NESTING" \
-              --ignore "$block" --force-exclude --exit-zero --output-format rdjson "${files[@]}" \
-            | reviewdog -f=rdjson -name="ruff" -reporter=github-pr-review -filter-mode=added -fail-level=none
+              --ignore "$block" --exit-zero --output-format rdjson . > qg-ruff-warn.json
+          debt_rdjson ruff qg-ruff-warn.json
+          comment_on_pr -f=rdjson -name="ruff" -fail-level=none < qg-ruff-warn.json
       - name: Formatting (ruff format, suggested fixes)
         id: format
         continue-on-error: true
         run: |
+          . .qg/scripts/gate-lib.sh
+          fmt=(--config .qg/configs/ruff.toml --config "line-length=$LINE_LENGTH" \
+               --config "indent-width=$INDENT_WIDTH" --config "format.quote-style='$QUOTE_STYLE'")
+          ruff format "${fmt[@]}" --check . > qg-format-check.txt 2>&1 || true
+          debt_text ruff-format 's/^Would reformat: (.*)$/unformatted\t\1/p' qg-format-check.txt
           mapfile -t files < qg-py.txt
           [ ${#files[@]} -gt 0 ] || exit 0
-          ruff format --config .qg/configs/ruff.toml --config "line-length=$LINE_LENGTH" \
-              --config "indent-width=$INDENT_WIDTH" --config "format.quote-style='$QUOTE_STYLE'" \
-              --force-exclude --quiet "${files[@]}"
+          ruff format "${fmt[@]}" --force-exclude --quiet "${files[@]}"
           git diff -- "${files[@]}" > qg-format.diff
           git checkout -- .
-          reviewdog -f=diff -f.diff.strip=1 -name="formatting" -reporter=github-pr-review -filter-mode=added \
-              -fail-level=error < qg-format.diff
+          comment_on_pr -f=diff -f.diff.strip=1 -name="formatting" -fail-level=error < qg-format.diff
       - name: Types (mypy)
         id: mypy
         continue-on-error: true
         run: |
-          mapfile -t files < qg-py.txt
+          . .qg/scripts/gate-lib.sh
+          mapfile -t files < qg-py-all.txt
           [ ${#files[@]} -gt 0 ] || exit 0
-          { mypy --config-file .qg/configs/mypy.ini "${files[@]}" || true; } \
-            | reviewdog -efm="%f:%l:%c: error: %m" -name="mypy" -reporter=github-pr-review -filter-mode=added -fail-level=error
+          mypy --config-file .qg/configs/mypy.ini "${files[@]}" > qg-mypy.txt 2>&1 || true
+          if grep -qE 'Duplicate module named|is not a valid Python package name|There are no \.py' qg-mypy.txt; then
+            # Some layouts cannot be type-checked as one program; fall back to the changed files.
+            echo "::notice title=mypy::This repository's layout cannot be type-checked as a whole; checking the changed files only."
+            mapfile -t files < qg-py.txt
+            if [ ${#files[@]} -gt 0 ]; then mypy --config-file .qg/configs/mypy.ini "${files[@]}" > qg-mypy.txt 2>&1 || true; else : > qg-mypy.txt; fi
+          fi
+          debt_text mypy 's/^([^:]+):[0-9]+:[0-9]+: error: .*\[([a-z-]+)\]$/\2\t\1/p' qg-mypy.txt
+          comment_on_pr -efm="%f:%l:%c: error: %m" -name="mypy" -fail-level=error < qg-mypy.txt
       - name: Dead code (vulture)
         run: |
-          mapfile -t files < qg-py.txt
-          [ ${#files[@]} -gt 0 ] || exit 0
-          { vulture --min-confidence 80 "${files[@]}" || true; } \
-            | reviewdog -efm="%f:%l: %m" -name="vulture" -level=warning -reporter=github-pr-review \
-                -filter-mode=added -fail-level=none
+          . .qg/scripts/gate-lib.sh
+          vulture --min-confidence 80 --exclude '.qg,node_modules,build,dist,.venv,venv' . > qg-vulture.txt 2>&1 || true
+          debt_text vulture 's/^([^:]+):[0-9]+: (unused [a-z]+|unreachable code|unsatisfiable [a-z]+ condition|redundant [a-z]+).*/\2\t\1/p' qg-vulture.txt
+          comment_on_pr -efm="%f:%l: %m" -name="vulture" -level=warning -fail-level=none < qg-vulture.txt
       - name: Circular imports (pylint) and import boundaries (import-linter)
         id: imports
         continue-on-error: true
         run: |
+          . .qg/scripts/gate-lib.sh
           status=0
-          # Report only cycles that involve a module the PR changed.
-          changed=$(sed 's#\.py$##; s#/__init__$##; s#/#.#g' qg-py.txt | paste -sd'|')
-          cycles=$(git ls-files -z '*.py' \
-            | xargs -0 pylint --disable=all --enable=cyclic-import --score=n --output-format=parseable 2>/dev/null \
-            | grep -E "Cyclic import" | grep -E "(^|[ (>])($changed)([ )]|$)" || true)
-          if [ -n "$cycles" ]; then
-            while IFS= read -r line; do echo "::error title=Circular import::${line#*: }"; done <<< "$cycles"
-            status=1
+          { xargs -a qg-py-all.txt -d '\n' pylint --disable=all --enable=cyclic-import --score=n \
+              --output-format=parseable 2>/dev/null || true; } | grep -E "Cyclic import" > qg-cycles.txt || true
+          debt_text pylint 's/.*Cyclic import.*/cyclic-import\t-/p' qg-cycles.txt
+          if [ "$IS_PR" = true ] && [ -s qg-py.txt ]; then
+            # In a PR, block only cycles that involve a module the PR changed.
+            changed=$(sed 's#\.py$##; s#/__init__$##; s#/#.#g' qg-py.txt | paste -sd'|')
+            hits=$(grep -E "(^|[ (>])($changed)([ )]|$)" qg-cycles.txt || true)
+            if [ -n "$hits" ]; then
+              while IFS= read -r line; do echo "::error title=Circular import::${line#*: }"; done <<< "$hits"
+              status=1
+            fi
           fi
           # Import boundaries use the project's own import-linter contracts, if it has any.
           if [ -f .importlinter ] || grep -qs '^\[tool\.importlinter\]' pyproject.toml || grep -qs '^\[importlinter' setup.cfg; then
-            lint-imports || { echo "::error title=Import boundaries::An import-linter contract is broken (see the log)."; status=1; }
+            if ! lint-imports > qg-contracts.txt 2>&1; then
+              cat qg-contracts.txt
+              echo -e "broken-contract\t-" | _debt_rows import-linter
+              echo "::error title=Import boundaries::An import-linter contract is broken (see the log)."
+              [ "$IS_PR" = true ] && status=1
+            fi
           fi
           exit "$status"
       - name: Tests and coverage of changed lines
         id: tests
-        if: inputs.coverage
+        if: inputs.coverage && github.event_name == 'pull_request'
         continue-on-error: true
         env:
           COVERAGE_MIN: ${{ inputs.coverage-min }}
@@ -319,6 +361,12 @@ jobs:
             cat qg-coverage.md >> "$GITHUB_STEP_SUMMARY" || true
           fi
           exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qg-debt-python
+          path: qg-debt/
+          if-no-files-found: ignore
       - name: Result
         id: result
         if: always()
@@ -337,7 +385,9 @@ jobs:
     needs: detect
     if: needs.detect.outputs.typescript == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
+    env:
+      DEBT_JOB: typescript
     outputs:
       blocked: ${{ steps.result.outputs.blocked }}
     steps:
@@ -358,65 +408,81 @@ jobs:
       - name: Install tools and project dependencies
         run: |
           npm ci --prefix .qg/node --no-audit --no-fund
-          git diff --name-only --diff-filter=ACMR "$BASE"...HEAD -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' > qg-ts.txt
-          # Each changed file belongs to the nearest folder with a package.json (monorepos have several).
-          nearest() { local d; d=$(dirname "$1"); while [ "$d" != . ] && [ ! -f "$d/$2" ]; do d=$(dirname "$d"); done; [ -f "$d/$2" ] && echo "$d"; }
-          while read -r f; do nearest "$f" package.json; done < qg-ts.txt | sort -u > qg-ts-roots.txt
-          while read -r f; do nearest "$f" tsconfig.json; done < qg-ts.txt | sort -u > qg-tsconfigs.txt
+          git ls-files '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' > qg-ts-all.txt
+          if [ "$IS_PR" = true ]; then
+            git diff --name-only --diff-filter=ACMR "$BASE"...HEAD -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' > qg-ts.txt
+          else : > qg-ts.txt; fi
+          git ls-files 'package.json' '*/package.json' | xargs -r -n1 dirname | sort -u > qg-ts-roots.txt
+          git ls-files 'tsconfig.json' '*/tsconfig.json' | xargs -r -n1 dirname | sort -u > qg-tsconfigs.txt
           while read -r root; do
             if [ -f "$root/package-lock.json" ]; then (cd "$root" && npm ci --ignore-scripts --no-audit --no-fund) || true
             else (cd "$root" && npm install --ignore-scripts --no-audit --no-fund --no-package-lock) || true; fi
           done < qg-ts-roots.txt
-          cat qg-ts.txt
+          echo "$(wc -l < qg-ts-all.txt) TypeScript/JavaScript files, $(wc -l < qg-ts.txt) changed."
       - name: ESLint
         id: eslint
         continue-on-error: true
         run: |
-          mapfile -t files < qg-ts.txt
-          [ ${#files[@]} -gt 0 ] || exit 0
+          . .qg/scripts/gate-lib.sh
           { .qg/node/node_modules/.bin/eslint --config .qg/node/eslint.config.mjs --no-warn-ignored \
-              --format .qg/node/node_modules/eslint-formatter-rdjson/index.js "${files[@]}" || true; } \
-            | reviewdog -f=rdjson -name="eslint" -reporter=github-pr-review -filter-mode=added -fail-level=error
+              --format .qg/node/node_modules/eslint-formatter-rdjson/index.js . || true; } > qg-eslint.json
+          debt_rdjson eslint qg-eslint.json
+          comment_on_pr -f=rdjson -name="eslint" -fail-level=error < qg-eslint.json
       - name: Types (tsc --strict)
         id: tsc
         continue-on-error: true
         run: |
-          status=0
+          . .qg/scripts/gate-lib.sh
+          : > qg-tsc.txt
           while read -r dir; do
-            { .qg/node/node_modules/.bin/tsc --noEmit --strict --pretty false -p "$dir" || true; } \
-              | reviewdog -f=tsc -name="tsc" -reporter=github-pr-review -filter-mode=added -fail-level=error || status=1
+            .qg/node/node_modules/.bin/tsc --noEmit --strict --pretty false -p "$dir" >> qg-tsc.txt || true
           done < qg-tsconfigs.txt
-          exit "$status"
+          debt_text tsc 's/^([^(]+)\([0-9]+,[0-9]+\): error (TS[0-9]+):.*/\2\t\1/p' qg-tsc.txt
+          comment_on_pr -f=tsc -name="tsc" -fail-level=error < qg-tsc.txt
       - name: Formatting (Prettier, suggested fixes)
         id: format
         continue-on-error: true
         run: |
+          . .qg/scripts/gate-lib.sh
+          prettier=(.qg/node/node_modules/.bin/prettier --config .qg/node/prettier.config.cjs --log-level warn)
+          xargs -a qg-ts-all.txt -d '\n' -r "${prettier[@]}" --list-different > qg-format-check.txt 2>/dev/null || true
+          debt_text prettier 's/^(.+)$/unformatted\t\1/p' qg-format-check.txt
           mapfile -t files < qg-ts.txt
           [ ${#files[@]} -gt 0 ] || exit 0
-          .qg/node/node_modules/.bin/prettier --config .qg/node/prettier.config.cjs --log-level warn --write "${files[@]}"
+          "${prettier[@]}" --write "${files[@]}"
           git diff -- "${files[@]}" > qg-format.diff
           git checkout -- .
-          reviewdog -f=diff -f.diff.strip=1 -name="formatting" -reporter=github-pr-review -filter-mode=added \
-              -fail-level=error < qg-format.diff
+          comment_on_pr -f=diff -f.diff.strip=1 -name="formatting" -fail-level=error < qg-format.diff
       - name: Circular imports and import boundaries (dependency-cruiser)
         id: depcruise
         continue-on-error: true
         run: |
+          . .qg/scripts/gate-lib.sh
           status=0
+          : > qg-depcruise.txt
           while read -r root; do
             cfg=.qg/node/dependency-cruiser.cjs     # company default: no circular imports
             for own in .dependency-cruiser.cjs .dependency-cruiser.js .dependency-cruiser.json; do
               [ -f "$root/$own" ] && cfg="$root/$own"
             done
-            out=$(.qg/node/node_modules/.bin/depcruise --config "$cfg" --output-type err "$root" 2>&1) && continue
-            # Report only violations that involve a changed file.
-            hits=$(grep -F -f qg-ts.txt <<< "$out" || true)
+            .qg/node/node_modules/.bin/depcruise --config "$cfg" --output-type err "$root" >> qg-depcruise.txt 2>&1 || true
+          done < qg-ts-roots.txt
+          debt_text dependency-cruiser 's/^[[:space:]]*(error|warn)[[:space:]]+([a-z0-9-]+):[[:space:]]*([^ ]+).*/\2\t\3/p' qg-depcruise.txt
+          if [ "$IS_PR" = true ] && [ -s qg-ts.txt ]; then
+            # In a PR, block only violations that involve a changed file.
+            hits=$(grep -E '^[[:space:]]*error' qg-depcruise.txt | grep -F -f qg-ts.txt || true)
             if [ -n "$hits" ]; then
               while IFS= read -r line; do echo "::error title=Import rule (dependency-cruiser)::$line"; done <<< "$hits"
               status=1
             fi
-          done < qg-ts-roots.txt
+          fi
           exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qg-debt-typescript
+          path: qg-debt/
+          if-no-files-found: ignore
       - name: Result
         id: result
         if: always()
@@ -435,7 +501,9 @@ jobs:
     needs: detect
     if: needs.detect.outputs.cpp == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    env:
+      DEBT_JOB: cpp
     outputs:
       blocked: ${{ steps.result.outputs.blocked }}
     steps:
@@ -450,83 +518,75 @@ jobs:
       - uses: reviewdog/action-setup@v1.5.0
         with:
           reviewdog_version: ${{ env.REVIEWDOG_VERSION }}
-      - name: Prepare clang-tidy config and compile database
-        id: prep
+      - name: Install tools, clang-tidy config and compile database
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q cppcheck clang-format-18
-          git diff --name-only --diff-filter=ACMR "$BASE"...HEAD -- '*.c' '*.cc' '*.cpp' '*.cxx' '*.h' '*.hh' '*.hpp' '*.hxx' > qg-cpp.txt
+          sudo apt-get update -q && sudo apt-get install -y -q cppcheck clang-tidy-18 clang-format-18
+          git ls-files '*.c' '*.cc' '*.cpp' '*.cxx' '*.h' '*.hh' '*.hpp' '*.hxx' > qg-cpp-all.txt
+          if [ "$IS_PR" = true ]; then
+            git diff --name-only --diff-filter=ACMR "$BASE"...HEAD -- '*.c' '*.cc' '*.cpp' '*.cxx' '*.h' '*.hh' '*.hpp' '*.hxx' > qg-cpp.txt
+          else : > qg-cpp.txt; fi
           # Company clang-tidy options with this repo's limits filled in.
           sed -e "s/@MAX_COMPLEXITY@/$MAX_COMPLEXITY/" -e "s/@MAX_STATEMENTS@/$MAX_STATEMENTS/" \
               -e "s/@MAX_PARAMS@/$MAX_PARAMS/" -e "s/@MAX_NESTING@/$MAX_NESTING/" .qg/configs/clang-tidy.yaml > .clang-tidy
+          # A compile database makes clang-tidy accurate. CMake projects get one; others get basic flags.
+          root=$(git ls-files 'CMakeLists.txt' '*/CMakeLists.txt' | awk -F/ '{print NF, $0}' | sort -n | head -1 | cut -d' ' -f2-)
+          if [ -n "$root" ] && cmake -S "$(dirname "$root")" -B qg-build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON > /dev/null 2>&1; then
+            echo "Compile database: qg-build/compile_commands.json"
+          else
+            { echo "-std=c++20"; git ls-files | grep -E '(^|/)include/' | sed -E 's#(^|.*/)include/.*#\1include#' | sort -u | sed 's/^/-I/'; } > compile_flags.txt
+            rm -rf qg-build
+          fi
+          echo "$(wc -l < qg-cpp-all.txt) C/C++ files, $(wc -l < qg-cpp.txt) changed."
+      - name: clang-tidy (block checks are errors, the rest warnings)
+        id: tidy
+        continue-on-error: true
+        run: |
+          . .qg/scripts/gate-lib.sh
           block="$CPP_BLOCK_CHECKS"; warn="$CPP_WARN_CHECKS"
           if [ "$SIZE_SEVERITY" = error ]; then block="$block,$CPP_SIZE_CHECKS"; else warn="$warn,$CPP_SIZE_CHECKS"; fi
-          echo "block=$block" >> "$GITHUB_OUTPUT"
-          echo "warn=$warn" >> "$GITHUB_OUTPUT"
-          # A compile database makes clang-tidy accurate. CMake projects get one; others run without.
-          root=$(git ls-files 'CMakeLists.txt' '*/CMakeLists.txt' | awk -F/ '{print NF, $0}' | sort -n | head -1 | cut -d' ' -f2-)
-          if [ -n "$root" ] && cmake -S "$(dirname "$root")" -B qg-build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON > /dev/null; then
-            echo "database=qg-build" >> "$GITHUB_OUTPUT"
-          fi
-      - name: clang-tidy (block checks)
-        id: tidy_block
-        uses: cpp-linter/cpp-linter-action@v2.24.3
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        with:
-          version: '18'
-          style: ''                          # formatting is checked in its own step below
-          tidy-checks: ${{ steps.prep.outputs.block }}
-          database: ${{ steps.prep.outputs.database }}
-          lines-changed-only: true
-          tidy-review: true
-          passive-reviews: true
-          file-annotations: false
-          step-summary: true
-          ignore: .github|.qg|qg-build
-      - name: clang-tidy (warn checks)
-        uses: cpp-linter/cpp-linter-action@v2.24.3
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        with:
-          version: '18'
-          style: ''
-          tidy-checks: ${{ steps.prep.outputs.warn }}
-          database: ${{ steps.prep.outputs.database }}
-          lines-changed-only: true
-          tidy-review: true
-          passive-reviews: true
-          file-annotations: false
-          ignore: .github|.qg|qg-build
-      - name: clang-tidy block result
-        id: tidy_result
-        continue-on-error: true
-        env:
-          FAILED: ${{ steps.tidy_block.outputs.clang-tidy-checks-failed }}
-        run: |
-          if [ "${FAILED:-0}" != 0 ]; then echo "::error title=clang-tidy::Blocking clang-tidy findings (see the review)."; exit 1; fi
+          db=(); [ -d qg-build ] && db=(-p qg-build)
+          # One run: the block checks are turned into errors (--warnings-as-errors), everything else stays a warning.
+          grep -E '\.(c|cc|cpp|cxx)$' qg-cpp-all.txt \
+            | xargs -r -d '\n' -P "$(nproc)" -n 4 clang-tidy-18 --quiet "${db[@]}" \
+                --checks="-*,$block,$warn" --warnings-as-errors="$block" 2>/dev/null \
+            | grep -E '^[^ ].*:[0-9]+:[0-9]+: (warning|error): ' | sed "s#^$PWD/##" | sort -u > qg-tidy.txt || true
+          debt_text clang-tidy 's/^([^:]+):[0-9]+:[0-9]+: (warning|error): .*\[([A-Za-z0-9.-]+)(,-warnings-as-errors)?\]$/\3\t\1/p' qg-tidy.txt
+          comment_on_pr -efm="%f:%l:%c: %trror: %m" -efm="%f:%l:%c: %tarning: %m" -name="clang-tidy" -fail-level=error < qg-tidy.txt
       - name: Formatting (clang-format, suggested fixes)
         id: format
         continue-on-error: true
         run: |
+          . .qg/scripts/gate-lib.sh
+          style="{BasedOnStyle: LLVM, IndentWidth: $INDENT_WIDTH, ColumnLimit: $LINE_LENGTH}"
+          while read -r f; do
+            clang-format-18 --dry-run -Werror --style="$style" "$f" > /dev/null 2>&1 || echo "$f"
+          done < qg-cpp-all.txt > qg-format-check.txt
+          debt_text clang-format 's/^(.+)$/unformatted\t\1/p' qg-format-check.txt
           mapfile -t files < qg-cpp.txt
           [ ${#files[@]} -gt 0 ] || exit 0
-          clang-format-18 -i --style="{BasedOnStyle: LLVM, IndentWidth: $INDENT_WIDTH, ColumnLimit: $LINE_LENGTH}" "${files[@]}"
+          clang-format-18 -i --style="$style" "${files[@]}"
           git diff -- "${files[@]}" > qg-format.diff
           git checkout -- .
-          reviewdog -f=diff -f.diff.strip=1 -name="formatting" -reporter=github-pr-review -filter-mode=added \
-              -fail-level=error < qg-format.diff
+          comment_on_pr -f=diff -f.diff.strip=1 -name="formatting" -fail-level=error < qg-format.diff
       - name: cppcheck
         id: cppcheck
         continue-on-error: true
         run: |
-          mapfile -t files < qg-cpp.txt
+          . .qg/scripts/gate-lib.sh
+          mapfile -t files < qg-cpp-all.txt
           [ ${#files[@]} -gt 0 ] || exit 0
           # cppcheck "error" blocks; warning/style/performance/portability only comment.
           cppcheck --enable=warning,style,performance,portability --inline-suppr --quiet \
               --template='{file}:{line}:{column}: {severity}: {message} [{id}]' "${files[@]}" 2>&1 \
-            | sed -E 's/: (style|performance|portability|information): /: warning: /' \
-            | reviewdog -efm="%f:%l:%c: %trror: %m" -efm="%f:%l:%c: %tarning: %m" -name="cppcheck" \
-                -reporter=github-pr-review -filter-mode=added -fail-level=error
+            | sed -E 's/: (style|performance|portability|information): /: warning: /' > qg-cppcheck.txt || true
+          debt_text cppcheck 's/^([^:]+):[0-9]+:[0-9]+: [a-z]+: .*\[([A-Za-z0-9_]+)\]$/\2\t\1/p' qg-cppcheck.txt
+          comment_on_pr -efm="%f:%l:%c: %trror: %m" -efm="%f:%l:%c: %tarning: %m" -name="cppcheck" -fail-level=error < qg-cppcheck.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qg-debt-cpp
+          path: qg-debt/
+          if-no-files-found: ignore
       - name: Result
         id: result
         if: always()
@@ -544,7 +604,9 @@ jobs:
     name: Cross-language and PR hygiene
     needs: detect
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
+    env:
+      DEBT_JOB: hygiene
     outputs:
       blocked: ${{ steps.result.outputs.blocked }}
     steps:
@@ -572,31 +634,51 @@ jobs:
           # Official gitleaks binary (the gitleaks-action needs a paid licence for organisation repos).
           curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
             | sudo tar xz -C /usr/local/bin gitleaks
-          git diff --name-only --diff-filter=ACMR "$BASE"...HEAD > qg-changed.txt
+          if [ "$IS_PR" = true ]; then git diff --name-only --diff-filter=ACMR "$BASE"...HEAD > qg-changed.txt; else : > qg-changed.txt; fi
       - name: Secrets (gitleaks)
         id: secrets
         continue-on-error: true
         run: |
-          gitleaks git --log-opts="$BASE..HEAD" --report-format sarif --report-path qg-gitleaks.sarif \
-              --exit-code 0 --no-banner --redact .
-          jq '(.runs[].results[]?.level) = "error"' qg-gitleaks.sarif \
-            | reviewdog -f=sarif -name="gitleaks" -reporter=github-pr-review -filter-mode=added -fail-level=error
+          . .qg/scripts/gate-lib.sh
+          # Debt: secrets anywhere in the current files.
+          gitleaks dir . --config .qg/configs/gitleaks.toml --report-format sarif --report-path qg-gitleaks-files.sarif --exit-code 0 --no-banner --redact \
+              --log-level warn
+          debt_sarif gitleaks qg-gitleaks-files.sarif
+          # PR: secrets in the PR's commits (also catches a secret added and removed again).
+          if [ "$IS_PR" = true ]; then
+            gitleaks git --log-opts="$BASE..HEAD" --config .qg/configs/gitleaks.toml --report-format sarif --report-path qg-gitleaks.sarif \
+                --exit-code 0 --no-banner --redact --log-level warn .
+            jq '(.runs[].results[]?.level) = "error"' qg-gitleaks.sarif \
+              | comment_on_pr -f=sarif -name="gitleaks" -fail-level=error
+          fi
       - name: Semgrep (vague names, C++ leftovers)
         id: semgrep
         continue-on-error: true
         run: |
-          mapfile -t files < qg-changed.txt
-          [ ${#files[@]} -gt 0 ] || exit 0
-          SEMGREP_ENABLE_VERSION_CHECK=0 semgrep scan --config .qg/configs/semgrep.yml --metrics=off --quiet --sarif --output qg-semgrep.sarif "${files[@]}" || true
-          reviewdog -f=sarif -name="semgrep" -reporter=github-pr-review -filter-mode=added -fail-level=error < qg-semgrep.sarif
+          . .qg/scripts/gate-lib.sh
+          SEMGREP_ENABLE_VERSION_CHECK=0 semgrep scan --config .qg/configs/semgrep.yml --metrics=off --quiet \
+              --exclude .qg --exclude node_modules --sarif --output qg-semgrep.sarif . || true
+          debt_sarif semgrep qg-semgrep.sarif
+          comment_on_pr -f=sarif -name="semgrep" -fail-level=error < qg-semgrep.sarif
       - name: Duplication (jscpd)
         run: |
+          . .qg/scripts/gate-lib.sh
           .qg/node/node_modules/.bin/jscpd --min-lines 10 --reporters sarif --output qg-jscpd --silent \
               --ignore '**/node_modules/**,**/.qg/**,**/dist/**,**/build/**,**/*.min.js' . || true
-          reviewdog -f=sarif -name="duplication" -level=warning -reporter=github-pr-review -filter-mode=added \
-              -fail-level=none < qg-jscpd/jscpd-report.sarif
+          debt_sarif jscpd qg-jscpd/jscpd-report.sarif
+          comment_on_pr -f=sarif -name="duplication" -level=warning -fail-level=none < qg-jscpd/jscpd-report.sarif
+      - name: Repository-wide counts (file length, header guards)
+        run: |
+          . .qg/scripts/gate-lib.sh
+          git ls-files | grep -E '\.(py|ts|tsx|js|jsx|c|cc|cpp|cxx|h|hh|hpp|hxx)$' | grep -v '^\.qg/' \
+            | while read -r f; do [ -f "$f" ] && [ "$(wc -l < "$f")" -gt "$MAX_FILE_LINES" ] && echo "file-length	$f"; done \
+            | _debt_rows gate || true
+          git ls-files '*.h' '*.hh' '*.hpp' '*.hxx' \
+            | while read -r f; do [ -f "$f" ] && ! grep -q '^[[:space:]]*#pragma once' "$f" && echo "pragma-once	$f"; done \
+            | _debt_rows gate || true
       - name: PR hygiene (size, new dependencies, binaries, tests, file length, header guards)
         id: pr
+        if: github.event_name == 'pull_request'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -679,6 +761,12 @@ jobs:
 
           echo "PR size: $size changed lines; $errors blocking hygiene findings."
           [ "$errors" -eq 0 ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qg-debt-hygiene
+          path: qg-debt/
+          if-no-files-found: ignore
       - name: Result
         id: result
         if: always()
@@ -695,7 +783,7 @@ jobs:
   deps:
     name: Dependencies
     needs: detect
-    if: needs.detect.outputs.deps == 'true'
+    if: needs.detect.outputs.deps == 'true' && github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -749,12 +837,19 @@ jobs:
     if: inputs.codeql && needs.detect.outputs.codeql_languages != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      DEBT_JOB: codeql
     outputs:
       blocked: ${{ steps.result.outputs.blocked }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.gate-repository }}
+          ref: ${{ inputs.gate-ref }}
+          path: .qg
       - uses: reviewdog/action-setup@v1.5.0
         with:
           reviewdog_version: ${{ env.REVIEWDOG_VERSION }}
@@ -763,17 +858,27 @@ jobs:
           languages: ${{ needs.detect.outputs.codeql_languages }}
           build-mode: none
           queries: security-extended
+          config: |
+            paths-ignore: [.qg]
       - uses: github/codeql-action/analyze@v4
         with:
           output: qg-sarif
           upload: never
-      - name: Comment findings (error level blocks)
+      - name: Count and comment findings (error level blocks)
         id: report
         continue-on-error: true
         run: |
+          . .qg/scripts/gate-lib.sh
           for f in qg-sarif/*.sarif; do
-            reviewdog -f=sarif -name="codeql" -reporter=github-pr-review -filter-mode=added -fail-level=error < "$f"
+            debt_sarif codeql "$f"
+            comment_on_pr -f=sarif -name="codeql" -fail-level=error < "$f"
           done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qg-debt-codeql
+          path: qg-debt/
+          if-no-files-found: ignore
       - name: Result
         id: result
         if: always()
@@ -849,16 +954,55 @@ jobs:
   decision:
     name: decision
     needs: [detect, python, typescript, cpp, hygiene, deps, codeql]
-    if: always() && github.event_name == 'pull_request'
+    if: always() && github.event_name != 'issue_comment'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.gate-repository }}
+          ref: ${{ inputs.gate-ref }}
+          path: .qg
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: qg-debt-*
+          path: qg-debt
+          merge-multiple: true
+      - name: Main branch's latest debt report (pull requests)
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          mkdir -p qg-baseline
+          workflow=$(basename "${WORKFLOW_REF%%@*}")
+          # The most recent push run on the base branch that saved a report (needs `actions: read`).
+          for id in $(gh run list --repo "$REPO" --workflow "$workflow" --branch "$BASE_REF" --event push \
+                        --status completed --limit 10 --json databaseId --jq '.[].databaseId' 2>/dev/null); do
+            if gh run download "$id" --repo "$REPO" --name quality-gate-debt --dir qg-baseline 2>/dev/null; then
+              echo "Baseline: run $id"; break
+            fi
+          done
+          [ -s qg-baseline/debt.tsv ] || echo "::notice title=Technical debt::No saved report from $BASE_REF yet (a push to $BASE_REF creates one)."
       - name: Summarise
         id: summary
         env:
           NEEDS: ${{ toJSON(needs) }}
           DOCS: https://github.com/${{ inputs.gate-repository }}/blob/${{ inputs.gate-ref }}/docs/code-quality.md
+          BLOCK_DEBT: ${{ inputs.block-debt-increase }}
         run: |
+          . .qg/scripts/gate-lib.sh
+          cat qg-debt/*.tsv 2>/dev/null | sort > qg-debt-current.tsv || true
+          if [ "$IS_PR" != true ]; then
+            # Push to main: save the whole repository's debt as the baseline for future PRs.
+            mkdir -p qg-report && cp qg-debt-current.tsv qg-report/debt.tsv
+            debt_main_report qg-debt-current.tsv | tee qg-report/report.md >> "$GITHUB_STEP_SUMMARY"
+            echo "blocked=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           rows=$(jq -r 'to_entries[] | select(.key != "detect")
             | "| \(.key) | \(if .value.result == "skipped" then "➖ not run"
                 elif .value.outputs.blocked == "true" then "🔴 block findings"
@@ -866,6 +1010,18 @@ jobs:
                 else "✅ no block findings" end) |"' <<< "$NEEDS")
           blocked=$(jq '[to_entries[] | select(.key != "detect")
             | select(.value.outputs.blocked == "true" or (.value.result != "success" and .value.result != "skipped"))] | length' <<< "$NEEDS")
+          debt=$(debt_report qg-debt-current.tsv qg-baseline/debt.tsv; echo "DELTA=$DEBT_DELTA")
+          delta=$(tail -1 <<< "$debt" | cut -d= -f2); debt=$(sed '$d' <<< "$debt")
+          debt_note=""
+          if [ "${delta:-0}" -gt 0 ]; then
+            if [ "$BLOCK_DEBT" = true ]; then
+              blocked=$((blocked + 1)); debt_note="🔴 This PR increases the repository's technical debt by $delta findings (this repo blocks that)."
+            else
+              debt_note="⚠️ This PR increases the repository's technical debt by $delta findings."
+            fi
+          elif [ "${delta:-0}" -lt 0 ]; then
+            debt_note="🎉 This PR reduces the repository's technical debt by $(( -delta )) findings."
+          fi
           if [ "$blocked" -eq 0 ]; then status="✅ **Passed**"
           elif [ "$ENFORCE" = true ]; then status="🔴 **Blocked**: fix the 🔴 findings in the review comments."
           else status="🟡 **Shadow mode**: these findings would block once enforce is on. Nothing is blocked yet."; fi
@@ -878,12 +1034,23 @@ jobs:
             echo "| --- | --- |"
             echo "$rows"
             echo
-            echo "Findings are posted as review comments on the changed lines; warnings never block."
+            echo "Findings on the changed lines are posted as review comments; warnings never block."
+            echo
+            echo "$debt"
+            echo
+            [ -n "$debt_note" ] && { echo "$debt_note"; echo; }
             echo "Rules and per-repo settings: [code quality guide]($DOCS)."
           } > qg-summary.md
           cat qg-summary.md >> "$GITHUB_STEP_SUMMARY"
           echo "blocked=$blocked" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: quality-gate-debt
+          path: qg-report/
+          retention-days: 90
       - uses: marocchino/sticky-pull-request-comment@v3
+        if: github.event_name == 'pull_request'
         with:
           header: quality-gate
           path: qg-summary.md
@@ -891,5 +1058,5 @@ jobs:
         env:
           BLOCKED: ${{ steps.summary.outputs.blocked }}
         run: |
-          if [ "$BLOCKED" -gt 0 ] && [ "$ENFORCE" = true ]; then exit 1; fi
+          if [ "${BLOCKED:-0}" -gt 0 ] && [ "$ENFORCE" = true ]; then exit 1; fi
           exit 0

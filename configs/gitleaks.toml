@@ -1,0 +1,14 @@
+# Company gitleaks config: the default rules, minus the gate's own files in the checkout.
+title = "quality gate"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "The gate's checkout, installed packages and the gate's temporary files"
+paths = [
+  '''(^|/)\.qg/''',
+  '''(^|/)node_modules/''',
+  '''(^|/)qg-[^/]*$''',
+  '''(^|/)\.git/''',
+]

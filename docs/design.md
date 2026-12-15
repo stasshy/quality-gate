@@ -1,7 +1,7 @@
 # Design: why the gate is built this way
 
 This page records the December 2026 redesign of the gate, which followed a code review of the first
-version.
+version, and the technical-debt tracking added after a second review point.
 
 ## The review
 
@@ -13,6 +13,10 @@ version.
 4. **Change:** some configuration is company-wide and fixed (for example line length). Some can be
    customised per repo (for example control depth).
 
+5. **Change:** reviewing only the changes is useful but not enough, because technical debt grows when
+   nobody tracks it. The linters already scanned the whole code and threw away everything outside the
+   PR's changeset.
+
 ## What changed
 
 | Before | After |
@@ -21,13 +25,28 @@ version.
 | A rule catalog (`quality-gate.yml`) from which Python generated each tool's config | Each tool's own config file (`configs/ruff.toml`, `node/eslint.config.mjs`, `configs/clang-tidy.yaml`, …) plus environment variables |
 | Per-repo overrides of any rule in the project's `quality-gate.yml` | **Two levels:** company policy fixed in `gate.yml`'s `env:`; per-repo limits as workflow **inputs** (`max-nesting`, `max-complexity`, …) |
 | Warn/Block decided per finding by `classify.py` | Each check runs as a *block* group and a *warn* group. The block group's step fails on findings; `enforce` decides whether that fails the PR |
-| Custom detection of changed languages, compile databases, SARIF conversion | Marketplace actions: `dorny/paths-filter`, `cpp-linter/cpp-linter-action`, `actions/dependency-review-action`, `pypa/gh-action-pip-audit`, `github/codeql-action`, `marocchino/sticky-pull-request-comment`, `reviewdog/action-setup` |
+| Custom detection of changed languages, compile databases, SARIF conversion | Marketplace actions: `dorny/paths-filter`, `actions/dependency-review-action`, `pypa/gh-action-pip-audit`, `github/codeql-action`, `marocchino/sticky-pull-request-comment`, `reviewdog/action-setup` |
 | Comments in one house format (Why / Fix / Read more) | Each tool's own message and rule link; formatting as one-click suggested fixes; one summary comment per PR |
 | A generated docs page and generated AGENTS.md / Copilot instructions | One hand-written [code quality guide](code-quality.md) |
 | Python cycle detection and PR checks written in Python | pylint `cyclic-import`, dependency-cruiser, import-linter; the PR checks with no existing tool (size, new dependencies, binaries, tests, file length, header guards) are short bash steps |
 
 **Unchanged:** the reusable workflow and the one-file setup in each project, the tools themselves, checking
 only changed lines, shadow mode, the override labels, the AI review with PR-Agent, and `install.sh`.
+
+## Technical debt (review point 5)
+
+- **One scan, two uses.** Each tool scans the whole repository once and saves its raw output. reviewdog
+  turns it into comments on the PR's changed lines. `scripts/gate-lib.sh` (a few bash/jq functions)
+  counts every finding as a debt row: area, tool/rule, file.
+- **Baseline from main.** Each push to main stores the count as an artifact and shows a report in the
+  job summary. A PR fetches main's latest report and shows the change per area and which rules grew.
+  The rows include the file, so "top files" shows where the debt is.
+- **Policy.** A PR that increases debt gets a warning. A repo can make that blocking
+  (`block-debt-increase`) once its numbers are stable, so debt can only go down (a ratchet).
+- **Cost.** Whole-repository scans take longer than changed-files scans on large repos. A language the PR
+  does not touch is not scanned again; main's count is reused. clang-tidy now runs directly, once,
+  with `--warnings-as-errors` marking the blocking checks. The cpp-linter action reports only pass/fail,
+  not the findings themselves, so it could not count debt.
 
 ## How the two levels work
 
@@ -61,11 +80,13 @@ only changed lines, shadow mode, the override labels, the AI review with PR-Agen
   decides whether size findings warn or block. The old warn and block thresholds per metric are gone.
 - **Some checks are file- or PR-level.** These are circular imports, import contracts, PR size, new
   dependencies and header guards. They appear as job annotations rather than line comments.
-- **The cpp-linter action reports pass/fail for clang-tidy as a whole.** So it runs twice: once with
-  the blocking checks and once with the warning checks.
+- **Debt is a count, not a judgement.** A rule with many cheap findings weighs as much as a rare serious
+  one. The per-rule breakdown in the reports is there to read the numbers properly.
 
 ## Testing the gate
 
 `tests/run_local.py` runs the gate's real bash steps against a local checkout, with reviewdog printing
 instead of posting. CI runs it on the sample PR from `tests/sample-pr.sh`. It checks that a blocking
-rule fires, that a per-repo limit fires, and that unchanged lines are never reported.
+rule fires, that a per-repo limit fires, that unchanged lines get no comments, and that their findings
+are still counted as debt. `QG_EVENT=push` simulates a push to main, and `QG_BASELINE=debt.tsv` a saved
+main report.

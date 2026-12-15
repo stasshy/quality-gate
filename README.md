@@ -2,8 +2,9 @@
 
 A shared code quality gate for pull requests in GitHub Actions. It checks **Python, C++ and
 TypeScript/React** with standard tools (ruff, mypy, ESLint, tsc, Prettier, clang-tidy, clang-format,
-cppcheck, Semgrep, gitleaks, CodeQL and others), comments on the **changed lines only**, and blocks the merge
-only on **Block** findings. An AI review (PR-Agent) adds semantic comments.
+cppcheck, Semgrep, gitleaks, CodeQL and others), comments on the **changed lines only**, blocks the merge
+only on **Block** findings, and tracks the **technical debt** of the whole repository from PR to PR.
+An AI review (PR-Agent) adds semantic comments.
 
 Any repository uses it with one small workflow file. Company policy is fixed in the gate; each repository
 sets its own limits (nesting depth, complexity, …) in that file.
@@ -89,7 +90,8 @@ No script? Copy [`templates/caller-workflow.yml`](templates/caller-workflow.yml)
 
 - Only the languages the PR changes are checked. A PR that adds just the workflow file shows the language
   jobs as **Skipped** and "0 block · 0 warn"; that is correct. Push a code change to see real findings.
-- Only changed lines are checked, so existing code is not flagged.
+- Only changed lines get comments, so existing code is not flagged. The summary also shows the whole
+  repository's debt; the comparison with main starts after the first push to main.
 - Pushing more commits to the same branch re-runs the gate on the same PR.
 - The gate starts in **shadow mode**: findings are reported, nothing is blocked. After tuning, set
   `enforce: true` under `with:` in the workflow file and require the **gate / decision** check in
@@ -118,7 +120,7 @@ flowchart TD
     PR["PR opened or updated"] --> D["Detect changed languages<br/>(dorny/paths-filter)"]
     D --> PY["Python<br/>ruff, ruff format, mypy, vulture,<br/>pylint cycles, import-linter, pytest + diff-cover"]
     D --> TS["TypeScript/React<br/>ESLint, tsc --strict, Prettier,<br/>dependency-cruiser"]
-    D --> CPP["C++<br/>cpp-linter-action (clang-tidy),<br/>clang-format, cppcheck"]
+    D --> CPP["C++<br/>clang-tidy, clang-format, cppcheck"]
     D --> X["Hygiene<br/>gitleaks, Semgrep, jscpd,<br/>PR size, new deps, binaries, tests"]
     D --> DEP["Dependencies<br/>dependency-review, pip-audit, npm audit"]
     D --> CQL["CodeQL"]
@@ -128,14 +130,22 @@ flowchart TD
     CPP --> R
     X --> R
     CQL --> R
-    R --> DEC["decision<br/>summary comment · blocks only if enforce"]
+    PY --> DEBT["debt count<br/>every finding, whole repo"]
+    TS --> DEBT
+    CPP --> DEBT
+    X --> DEBT
+    CQL --> DEBT
+    R --> DEC["decision<br/>summary comment · debt vs main · blocks only if enforce"]
+    DEBT --> DEC
     DEP --> DEC
 ```
 
 - Each tool runs **directly in a bash step**, or through a **Marketplace action** where one exists. There
   is no gate code between the tools and GitHub.
-- **reviewdog** turns each tool's output into review comments, keeping only findings on lines the PR
-  changed.
+- Each tool scans the **whole repository once**, and its output is used twice:
+  - **reviewdog** turns it into review comments, keeping only findings on lines the PR changed;
+  - the **technical-debt count** keeps every finding. Each push to main saves a report, and each PR's
+    summary shows whether the PR makes the whole repository's debt go up or down.
 - Every check runs as a **block** group and a **warn** group. A block group's step fails when it finds
   something, and the job reports `blocked`. Warn groups only comment.
 - The **decision** job posts one summary comment. It fails the PR only when `enforce` is on.
@@ -148,7 +158,7 @@ Why it is built this way, and what changed from the first version: [docs/design.
 | Level | Where | Examples |
 | --- | --- | --- |
 | **Company policy** (fixed) | `gate.yml` → `env:` and the files in `configs/` and `node/` | line length 100, single quotes, naming, which rules block, denied licences |
-| **Per-repo settings** | the project's workflow file → `with:` | `enforce`, `max-nesting`, `max-complexity`, `max-params`, `max-statements`, `max-file-lines`, `size-limits-block`, `pr-size-*`, `coverage-min`, `codeql` |
+| **Per-repo settings** | the project's workflow file → `with:` | `enforce`, `max-nesting`, `max-complexity`, `max-params`, `max-statements`, `max-file-lines`, `size-limits-block`, `block-debt-increase`, `pr-size-*`, `coverage-min`, `codeql` |
 | **Project architecture** | the tool's own config in the project | `.importlinter` (Python layers), `.dependency-cruiser.cjs` (TypeScript layers) |
 
 ```yaml
@@ -165,6 +175,22 @@ jobs:
 ```
 
 Every check, its tool and whether it blocks: [code quality guide](docs/code-quality.md).
+
+## Technical debt
+
+- **Push to main:** the run's summary shows the whole repository's debt (totals per area, top rules, top
+  files) and saves it as the `quality-gate-debt` artifact. One artifact per push gives the history.
+- **Pull request:** the summary comment compares the repository after the PR with main's latest report:
+
+  | Area | main | this PR | change |
+  | --- | ---: | ---: | ---: |
+  | python | 120 | 117 | -3 |
+  | typescript | 64 | 66 | +2 |
+  | **Total** | **184** | **183** | **-1** |
+
+  An increase is a warning; `block-debt-increase: true` makes it block, so debt can only go down.
+- The caller workflow needs `push:` on the main branch and `actions: read` (the installer writes both).
+  **Projects set up before this change:** run the installer again, or add those two lines by hand.
 
 ## Overrides
 
@@ -190,7 +216,8 @@ the job shows a warning instead of failing; comment `/review` to retry. Commands
 | Path | Contents |
 | --- | --- |
 | `.github/workflows/gate.yml` | The reusable workflow: company policy (`env:`), per-repo inputs, every check |
-| `configs/` | Company configs: `ruff.toml`, `mypy.ini`, `clang-tidy.yaml`, `semgrep.yml`, `ai-rules.md`, pinned Python tools |
+| `configs/` | Company configs: `ruff.toml`, `mypy.ini`, `clang-tidy.yaml`, `semgrep.yml`, `gitleaks.toml`, `ai-rules.md`, pinned Python tools |
+| `scripts/gate-lib.sh` | Shared bash helpers for the steps: `comment_on_pr` (reviewdog) and the debt counting and reports |
 | `node/` | Pinned ESLint/Prettier/tsc/jscpd/dependency-cruiser, `eslint.config.mjs`, `prettier.config.cjs`, `dependency-cruiser.cjs` |
 | `docs/code-quality.md` | The rules: what is checked, by which tool, block or warn |
 | `docs/design.md` | Why the gate is built this way |

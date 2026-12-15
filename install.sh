@@ -90,6 +90,8 @@ on:
   pull_request:
     branches: [$BRANCH]
     types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+  push:                   # saves the whole repository's technical-debt report; PRs compare against it
+    branches: [$BRANCH]
   issue_comment:          # type /review, /improve, /describe or /ask on a PR
     types: [created]
 
@@ -97,9 +99,10 @@ permissions:
   contents: read
   pull-requests: write
   issues: write
+  actions: read           # lets a PR read the debt report saved by the last push
 
 concurrency:
-  group: quality-gate-\${{ github.event_name }}-\${{ github.event.pull_request.number || github.event.issue.number }}
+  group: quality-gate-\${{ github.event_name }}-\${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -115,6 +118,7 @@ jobs:
       # max-statements: 50
       # max-file-lines: 500
       # size-limits-block: false
+      # block-debt-increase: false  # true = a PR may not increase the whole repo's debt
       # pr-size-warn: 400
       # pr-size-block: 1000
       # coverage-min: 80

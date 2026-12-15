@@ -6,8 +6,9 @@ tool's own documentation for that rule.
 
 ## How a finding is decided
 
-- **Only changed lines are checked.** reviewdog keeps a finding only if it is on a line the PR adds or
-  changes, so existing code is never reported.
+- **Each tool scans the whole repository once.** Its output is used twice:
+  - **review comments** go only on lines the PR adds or changes, so a PR is never asked to fix old code;
+  - **technical debt** counts every finding, everywhere (see below).
 - **Block or Warn.** Each check runs in two groups. *Block* findings make the job report "block
   findings"; *Warn* findings are comments only.
 - **Shadow mode first.** While `enforce` is `false` (the default), nothing fails: the summary comment
@@ -43,6 +44,7 @@ comments with their defaults.
 | `max-statements` | 50 | Statements per function |
 | `max-file-lines` | 500 | Lines per file (checked when a PR makes a file longer) |
 | `size-limits-block` | `false` | The size limits above block instead of warn |
+| `block-debt-increase` | `false` | A PR that increases the whole repository's debt is blocked (otherwise a warning) |
 | `pr-size-warn` / `pr-size-block` | 400 / 1000 | Changed lines per PR |
 | `coverage` / `coverage-min` | `true` / 80 | Python tests with coverage of changed lines |
 | `codeql` | `true` | CodeQL (private repos need GitHub Advanced Security) |
@@ -98,6 +100,24 @@ Architecture rules belong to the project and use each tool's own config file:
 
 Override labels count only when someone with **admin** or **maintain** permission adds them; otherwise
 the job log says the label was ignored.
+
+## Technical debt
+
+Commenting only on changed lines keeps reviews focused, but debt elsewhere would go unseen. So the gate
+also counts **every** finding in the repository:
+
+- **Push to main:** the job summary shows the repository's debt: totals per area, top rules and top files.
+  The count is saved as the `quality-gate-debt` artifact (kept 90 days), one per push, which gives the
+  history.
+- **Pull request:** the summary comment compares the whole repository after the PR with main's latest
+  saved count, per area, and lists the rules that grew. An increase is a warning, or blocks with
+  `block-debt-increase: true`.
+- **What counts:** every finding of ruff, mypy, vulture, ESLint, tsc, clang-tidy, cppcheck, Semgrep,
+  jscpd, gitleaks (current files) and CodeQL, plus unformatted files, circular imports, broken import
+  contracts, files over `max-file-lines` and headers without `#pragma once`. Dependency vulnerabilities,
+  test results and coverage are not counted.
+- A language the PR does not touch keeps main's count, since its code did not change.
+- The caller workflow needs the `push` trigger and `actions: read` permission (the installer writes both).
 
 ## AI review
 
