@@ -614,6 +614,7 @@ runs:
     - name: Dependencies · review (vulnerabilities and licences)
       id: depreview
       if: env.IS_PR == 'true' && env.QG_DEPS == 'true'
+      continue-on-error: true               # e.g. Dependency graph off: the other checks still run
       uses: actions/dependency-review-action@v4.9.0
       with:
         fail-on-severity: ${{ env.VULN_BLOCK_SEVERITY }}
@@ -626,9 +627,14 @@ runs:
         DEBT_JOB: deps
         VULNS: ${{ steps.depreview.outputs.vulnerable-changes }}
         LICENCES: ${{ steps.depreview.outputs.invalid-license-changes }}
+        DEPREVIEW: ${{ steps.depreview.outcome }}
+        REPO: ${{ github.repository }}
       run: |
         [ "$IS_PR" = true ] && [ "$QG_DEPS" = true ] || exit 0
         . "$QG_HOME/scripts/gate-lib.sh"
+        if [ "$DEPREVIEW" = failure ]; then
+          echo "::notice title=Dependency review::Not available here (turn on Dependency graph in Settings > Security, or private repo without GitHub Advanced Security). pip-audit and npm audit still run."
+        fi
         if [ "$(jq 'length' <<< "${VULNS:-[]}" 2>/dev/null || echo 0)" -gt 0 ]; then mark_blocked "vulnerable dependency (dependency review)"; fi
         if [ "$(jq '[.forbidden // [], .unlicensed // []] | flatten | length' <<< "${LICENCES:-null}" 2>/dev/null || echo 0)" -gt 0 ]; then
           mark_blocked "denied licence"
@@ -644,13 +650,16 @@ runs:
 
     # ======================== CodeQL ========================
     - uses: github/codeql-action/init@v4
+      id: codeql_init
       if: inputs.codeql == 'true' && env.CODEQL_LANGS != ''
+      continue-on-error: true               # e.g. private repo without GitHub Advanced Security
       with:
         languages: ${{ env.CODEQL_LANGS }}
         build-mode: none
         queries: security-extended
     - uses: github/codeql-action/analyze@v4
-      if: inputs.codeql == 'true' && env.CODEQL_LANGS != ''
+      if: inputs.codeql == 'true' && env.CODEQL_LANGS != '' && steps.codeql_init.outcome == 'success'
+      continue-on-error: true
       with:
         output: ${{ runner.temp }}/qg/codeql
         upload: never
@@ -789,12 +798,14 @@ runs:
         { echo "blocked=$blocked"; echo "delta=${delta:-0}"; } >> "$GITHUB_OUTPUT"
     - uses: actions/upload-artifact@v4
       if: env.IS_PR != 'true'
+      continue-on-error: true
       with:
         name: quality-gate-debt
         path: ${{ runner.temp }}/qg/report/
         retention-days: 90
     - uses: marocchino/sticky-pull-request-comment@v3
       if: env.IS_PR == 'true'
+      continue-on-error: true
       with:
         header: quality-gate
         path: ${{ runner.temp }}/qg/summary.md

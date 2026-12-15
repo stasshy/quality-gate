@@ -94,7 +94,9 @@ runs:
         { echo 'text<<QG_EOF'; echo "$rules"; echo 'QG_EOF'; } >> "$GITHUB_OUTPUT"
 
     - name: PR-Agent review
+      id: pragent
       if: steps.requested.outputs.run == 'true'
+      continue-on-error: true   # a busy AI provider must not turn the job red
       uses: the-pr-agent/pr-agent@main
       env:
         GITHUB_TOKEN: ${{ inputs.bot-token != '' && inputs.bot-token || inputs.github-token }}
@@ -113,9 +115,15 @@ runs:
         github_action_config.auto_describe: 'false'
         github_action_config.auto_improve: 'false'
 
+    - name: Report if the AI was unavailable
+      if: steps.requested.outputs.run == 'true' && steps.pragent.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::warning title=AI review::The AI provider did not answer (busy, rate limit or wrong key). See the PR-Agent step log, then ask again."
+
     - name: Record the review and close the request
       id: done
-      if: steps.requested.outputs.run == 'true'
+      if: steps.requested.outputs.run == 'true' && steps.pragent.outcome == 'success'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}

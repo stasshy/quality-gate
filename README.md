@@ -124,7 +124,8 @@ No script? Copy [`templates/caller-workflow.yml`](templates/caller-workflow.yml)
 | Push rejected: "refusing to allow ... to create or update workflow" | The token lacks the **Workflows** permission. |
 | "1 file changed" after `git add` of a code file | The file was not saved, or you edited a different copy of the project. Check with `git diff --stat`. |
 | All language areas "not run" | The PR has no code changes in those languages (see above). |
-| CodeQL job fails on a private repository | Set `codeql: false` (`--no-codeql`). |
+| CodeQL fails on a private repository | Set `codeql: false` (`--no-codeql`). The other checks still run either way. |
+| Log says "Dependency review is not supported on this repository" | Turn on *Dependency graph* in Settings → Security (Code security). Until then that one check is skipped with a note; pip-audit and npm audit still run. |
 | No gate comments, job log says "Resource not accessible by integration" | Workflow permissions are not *Read and write* (step 4). |
 | The AI reviewer cannot be requested (not in the Reviewers list) | It has no write access yet: invite it as a collaborator and accept the invitation from that account. |
 | ai-review job fails with a rate limit or "unavailable" | Gemini free tier limit. Re-request the AI reviewer a bit later, or add billing in Google AI Studio. |
