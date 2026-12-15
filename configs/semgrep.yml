@@ -1,5 +1,5 @@
-# Custom Semgrep rules for checks that no linter covers in a language.
-# Rule ids start with the quality-gate rule they map to (rule-id.detail).
+# Company Semgrep rules for checks no linter covers in a language (vague names, C++ leftovers).
+# Severity ERROR blocks (when enforce is on); WARNING only comments.
 rules:
   # ---------------- vague names (Python) ----------------
   - id: vague-names.python-variable
@@ -18,7 +18,7 @@ rules:
       - pattern-not-inside: '[... for $X in ...]'
       - metavariable-regex:
           metavariable: $X
-          regex: __VAGUE_NAMES__
+          regex: ^(data|data1|data2|temp|tmp|foo|bar|baz|obj|stuff|thing)$
   # ---------------- vague names (C++) ----------------
   - id: vague-names.cpp-variable
     languages: [cpp]
@@ -33,7 +33,7 @@ rules:
       - pattern-not-inside: 'for ($T $X : $C) { ... }'
       - metavariable-regex:
           metavariable: $X
-          regex: __VAGUE_NAMES__
+          regex: ^(data|data1|data2|temp|tmp|foo|bar|baz|obj|stuff|thing)$
   # ---------------- debug output (C++) ----------------
   - id: debug-output.cpp-stream
     languages: [cpp]

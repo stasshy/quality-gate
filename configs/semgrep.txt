@@ -1,0 +1,2 @@
+# Semgrep is large, so only the hygiene job installs it.
+semgrep==1.189.0

@@ -4,6 +4,5 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
-qg-findings/
-qg-build/
-qg-results.json
+# temporary files the gate writes in a checkout
+qg-*

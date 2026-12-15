@@ -1,10 +1,12 @@
 # quality-gate
 
 A shared code quality gate for pull requests in GitHub Actions. It checks **Python, C++ and
-TypeScript/React**, keeps findings on **changed lines only**, classifies each one as **Warn** or **Block**
-from one rule file, explains every finding inline, and blocks the merge only on Block findings.
+TypeScript/React** with standard tools (ruff, mypy, ESLint, tsc, Prettier, clang-tidy, clang-format,
+cppcheck, Semgrep, gitleaks, CodeQL and others), comments on the **changed lines only**, and blocks the merge
+only on **Block** findings. An AI review (PR-Agent) adds semantic comments.
 
-Any repository uses it with one small workflow file. Nothing else is copied.
+Any repository uses it with one small workflow file. Company policy is fixed in the gate; each repository
+sets its own limits (nesting depth, complexity, …) in that file.
 
 ## Use it in a project
 
@@ -90,8 +92,10 @@ No script? Copy [`templates/caller-workflow.yml`](templates/caller-workflow.yml)
 - Only changed lines are checked, so existing code is not flagged.
 - Pushing more commits to the same branch re-runs the gate on the same PR.
 - The gate starts in **shadow mode**: findings are reported, nothing is blocked. After tuning, set
-  `enforce: true` in `quality-gate.yml` and require the **gate / decision** check in Settings → Branches.
-- Folders are detected automatically; `quality-gate.yml` is only for tuning.
+  `enforce: true` under `with:` in the workflow file and require the **gate / decision** check in
+  Settings → Branches.
+- Folders are detected automatically. Per-repo limits are commented out in the workflow file: uncomment
+  and change the ones you need.
 
 ### Troubleshooting
 
@@ -111,56 +115,56 @@ No script? Copy [`templates/caller-workflow.yml`](templates/caller-workflow.yml)
 
 ```mermaid
 flowchart TD
-    PR["PR opened or updated"] --> D["Detect changed languages"]
-    D --> PY["Python<br/>ruff, ruff format, mypy, vulture,<br/>import cycles, import-linter, coverage"]
-    D --> TS["TypeScript/React<br/>ESLint, tsc strict, Prettier,<br/>knip, dependency-cruiser"]
-    D --> CPP["C++<br/>compiler warnings, clang-tidy,<br/>clang-format, cppcheck, conventions"]
-    D --> X["Cross-language<br/>lizard, jscpd, Semgrep, gitleaks,<br/>PR size, tests, binary files, new deps"]
+    PR["PR opened or updated"] --> D["Detect changed languages<br/>(dorny/paths-filter)"]
+    D --> PY["Python<br/>ruff, ruff format, mypy, vulture,<br/>pylint cycles, import-linter, pytest + diff-cover"]
+    D --> TS["TypeScript/React<br/>ESLint, tsc --strict, Prettier,<br/>dependency-cruiser"]
+    D --> CPP["C++<br/>cpp-linter-action (clang-tidy),<br/>clang-format, cppcheck"]
+    D --> X["Hygiene<br/>gitleaks, Semgrep, jscpd,<br/>PR size, new deps, binaries, tests"]
     D --> DEP["Dependencies<br/>dependency-review, pip-audit, npm audit"]
-    D --> CQL["CodeQL SAST"]
+    D --> CQL["CodeQL"]
     PR --> AI["AI review: PR-Agent<br/>semantic rules, comments only"]
-    PY --> C["Decision<br/>changed lines only · Warn or Block from quality-gate.yml<br/>override labels · enforce flag"]
-    TS --> C
-    CPP --> C
-    X --> C
-    DEP --> C
-    CQL --> C
-    C --> OUT["Inline comments · summary comment · check passes or blocks"]
+    PY --> R["reviewdog<br/>comments on changed lines"]
+    TS --> R
+    CPP --> R
+    X --> R
+    CQL --> R
+    R --> DEC["decision<br/>summary comment · blocks only if enforce"]
+    DEP --> DEC
 ```
 
-- Each language job runs only when the PR touches that language. Jobs run in parallel.
-- Every tool writes findings in one format; `classify.py` keeps findings on changed lines (functions if
-  any of their lines changed; legacy files only for growth), applies severities, honours override labels,
-  posts comments and decides.
-- Inline comments follow one format:
+- Each tool runs **directly in a bash step**, or through a **Marketplace action** where one exists. There
+  is no gate code between the tools and GitHub.
+- **reviewdog** turns each tool's output into review comments, keeping only findings on lines the PR
+  changed.
+- Every check runs as a **block** group and a **warn** group. A block group's step fails when it finds
+  something, and the job reports `blocked`. Warn groups only comment.
+- The **decision** job posts one summary comment. It fails the PR only when `enforce` is on.
+- Formatting findings come as one-click **suggested fixes**.
 
-  ```
-  🔴 Block · function-length · `process_order()` is 142 lines long. (limit 100)
-  Why: Long functions are hard to test and usually do several jobs.
-  Fix: Extract each step (validation, calculation, saving) into its own well-named function.
-  Read more: docs/code-quality.md#function-length
-  ```
+Why it is built this way, and what changed from the first version: [docs/design.md](docs/design.md).
 
-## The rules
+## Company policy and per-repo settings
 
-34 rules, defined once in [`defaults/quality-gate.yml`](defaults/quality-gate.yml) and explained in the
-[code quality guide](docs/code-quality.md). Tool configs (ruff, clang-tidy, ESLint, Prettier, clang-format,
-Semgrep) are **generated from that file at run time**, so thresholds are never repeated.
-
-A project overrides only what it needs in its own `quality-gate.yml`. Paths are optional; set them only
-if auto-detection guesses wrong:
+| Level | Where | Examples |
+| --- | --- | --- |
+| **Company policy** (fixed) | `gate.yml` → `env:` and the files in `configs/` and `node/` | line length 100, single quotes, naming, which rules block, denied licences |
+| **Per-repo settings** | the project's workflow file → `with:` | `enforce`, `max-nesting`, `max-complexity`, `max-params`, `max-statements`, `max-file-lines`, `size-limits-block`, `pr-size-*`, `coverage-min`, `codeql` |
+| **Project architecture** | the tool's own config in the project | `.importlinter` (Python layers), `.dependency-cruiser.cjs` (TypeScript layers) |
 
 ```yaml
-enforce: true
-paths:                  # optional, default: auto
-  ts_root: web          # folder with package.json
-  cpp_root: cpp         # folder with CMakeLists.txt
-rules:
-  function-length: {warn: 60, block: 120}
-  debug-output: {enabled: false}
-architecture:
-  python_layers: [orders.api, orders.services, orders.domain]   # turns on import boundaries
+jobs:
+  gate:
+    uses: stasshy/quality-gate/.github/workflows/gate.yml@v1
+    with:
+      gate-ref: v1
+      enforce: true
+      max-nesting: 5
+      max-complexity: 12
+    secrets:
+      AI_API_KEY: ${{ secrets.GEMINI_KEY }}
 ```
+
+Every check, its tool and whether it blocks: [code quality guide](docs/code-quality.md).
 
 ## Overrides
 
@@ -169,66 +173,39 @@ architecture:
 | `large-pr` | PR-size Block becomes Warn |
 | `deps-approved` | New-dependency Block becomes Warn |
 
-Labels count only when added by someone with **admin** or **maintain** permission (configurable). Others
-are ignored and the summary says why. Developers react 👎 on a comment they disagree with, for tuning.
+Labels count only when added by someone with **admin** or **maintain** permission. For a single line, use
+the tool's own suppression comment (`# noqa: RULE`, `// eslint-disable-next-line`, `// NOLINT`).
 
 ## AI review
 
-PR-Agent runs on every PR with the semantic rules in [`defaults/ai-rules.md`](defaults/ai-rules.md)
+PR-Agent runs on every PR with the semantic rules in [`configs/ai-rules.md`](configs/ai-rules.md)
 (meaningful names, single responsibility, wrong layer, docstring accuracy, duplicated helpers, Zen of
-Python). It posts a review and one-click fix suggestions, and never blocks. If the AI provider is busy or
-over its rate limit, the job shows a warning instead of failing; comment `/review` to retry. Commands on a PR: `/review`,
-`/improve`, `/describe`, `/ask "..."`. Choose the model with the `ai-provider` and `ai-model` inputs. A
-project can replace the rules with `.github/quality-gate/ai-rules.md`.
-
-## Teaching layer
-
-`python -m quality_gate.init` writes these files into a project from the same rules:
-
-| File | When it acts |
-| --- | --- |
-| `AGENTS.md` (+ `CLAUDE.md`) | While Claude, Copilot or Cursor writes code |
-| `.pre-commit-config.yaml`, `.clang-format` | On every local commit (ruff, clang-format, Prettier, gitleaks) |
-| `.github/copilot-instructions.md` | During Copilot review |
-| [docs/code-quality.md](docs/code-quality.md) | After a finding (linked from every comment) |
-
-`python -m quality_gate.init --check` reports files that no longer match the rules.
-
-## Inputs
-
-| Input | Default | Purpose |
-| --- | --- | --- |
-| `gate-ref` | `v1` | Tool version; keep equal to the `@ref` in `uses:` |
-| `python-version` / `node-version` | `3.12` / `22` | Runtimes |
-| `python-install-command` | auto | Installs project deps for mypy and coverage |
-| `coverage` | `true` | Python coverage of changed lines (diff-cover) |
-| `codeql` | `true` | CodeQL SAST |
-| `ai-review` | `true` | PR-Agent semantic review |
-| `ai-provider` / `ai-model` | `gemini` / `gemini/gemini-3.8-flash` | AI model |
-| `ai-fallback-models` | `[]` | Models to try when the main one is busy |
-| `ai-auto-describe` / `ai-auto-improve` | `false` / `true` | Automatic PR description and code suggestions |
-| `license-deny` | GPL/AGPL family | Licenses that fail the dependency review |
+Python). It posts a review and one-click fix suggestions, and never blocks. If the AI provider is busy,
+the job shows a warning instead of failing; comment `/review` to retry. Commands on a PR: `/review`,
+`/improve`, `/describe`, `/ask "..."`. A project can replace the rules with
+`.github/quality-gate/ai-rules.md`.
 
 ## Repository layout
 
 | Path | Contents |
 | --- | --- |
-| `.github/workflows/gate.yml` | The reusable workflow |
-| `defaults/` | Rule catalog, teaching text, AI rules, Semgrep rules |
-| `tools/quality_gate/` | One runner per job, `classify.py`, `init.py`, `teaching.py` |
-| `node/` | Pinned ESLint/Prettier/knip/dependency-cruiser/jscpd and the ESLint config |
-| `docs/code-quality.md` | Generated guide, one section per rule |
+| `.github/workflows/gate.yml` | The reusable workflow: company policy (`env:`), per-repo inputs, every check |
+| `configs/` | Company configs: `ruff.toml`, `mypy.ini`, `clang-tidy.yaml`, `semgrep.yml`, `ai-rules.md`, pinned Python tools |
+| `node/` | Pinned ESLint/Prettier/tsc/jscpd/dependency-cruiser, `eslint.config.mjs`, `prettier.config.cjs`, `dependency-cruiser.cjs` |
+| `docs/code-quality.md` | The rules: what is checked, by which tool, block or warn |
+| `docs/design.md` | Why the gate is built this way |
 | `install.sh` | Creates the workflow file in a project (`--key`, `--no-codeql`, `--enforce`, `--no-ai`, `--branch`) |
 | `templates/caller-workflow.yml` | The file projects add (the installer writes it) |
-| `tests/` | Unit tests (`python -m pytest tests`) |
+| `tests/` | `run_local.py` runs the gate's bash steps on a local checkout; `sample-pr.sh` makes a test PR |
 
-## Releasing a change
+## Changing the gate
 
-1. Change rules or code, run `python -m pytest tests` and `PYTHONPATH=tools python -m quality_gate.build_docs`.
+1. Change a config file or a step in `gate.yml`. Test the bash steps locally:
+   `bash tests/sample-pr.sh /tmp/sample && python tests/run_local.py /tmp/sample python`
+   (any checkout and any job names work).
 2. Merge to `main`, then move the tag: `git tag -f v1 && git push -f origin v1`.
    Every project on `@v1` gets the change on its next PR. Use `v2` for breaking changes.
 
-## Not included yet (plan phase 8)
+## Not included yet
 
-C++ sanitizers, React bundle-size limit, coverage for C++ and TypeScript, and the quality dashboard. Every
-run uploads `quality-gate-results` (JSON) as a workflow artifact for that dashboard.
+C++ sanitizers, React bundle-size limit, coverage for C++ and TypeScript, and a quality dashboard.

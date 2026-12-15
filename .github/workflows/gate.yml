@@ -1,47 +1,90 @@
-# Reusable quality gate. Projects call it with a few lines (see templates/caller-workflow.yml):
+# Reusable quality gate. A project calls it with one small workflow file (templates/caller-workflow.yml):
 #
 #   jobs:
 #     gate:
 #       uses: stasshy/quality-gate/.github/workflows/gate.yml@v1
+#       with:
+#         max-nesting: 5            # optional per-repo limits, see the inputs below
 #       secrets:
 #         AI_API_KEY: ${{ secrets.GEMINI_KEY }}
 #
-# Language jobs run in parallel and only for the languages the PR touches. The decision job keeps
-# findings on changed lines, classifies them as Warn or Block from quality-gate.yml, comments on the PR,
-# and fails only on Block findings when enforce is true.
+# How it is built:
+#   - Every check is a standard tool called directly in bash, or a ready-made Marketplace action.
+#   - Company policy is fixed in `env:` below. Projects cannot change it.
+#   - Per-repo settings are the `inputs:`. Tools receive them as environment variables or
+#     command-line options.
+#   - reviewdog posts each tool's findings as review comments on the PR's changed lines.
+#   - Each job runs its checks in two groups:
+#       block = blocking rules; the step fails when there are findings, and the job reports `blocked`.
+#       warn  = comments only; never fails.
+#     The `decision` job blocks the PR only when `enforce` is true (shadow mode reports without blocking).
 name: Quality gate (reusable)
 
 on:
   workflow_call:
     inputs:
-      gate-ref:
-        description: Version of the gate tools to use. Keep it equal to the @ref in your `uses:` line.
+      # ---------------- Per-repo settings ----------------
+      enforce:
+        description: Block findings fail the PR. false = shadow mode (report only).
+        type: boolean
+        default: false
+      max-complexity:
+        description: Cyclomatic/cognitive complexity per function (Python, C++, TypeScript).
+        type: number
+        default: 10
+      max-nesting:
+        description: Control depth, i.e. nested if/for/while blocks per function.
+        type: number
+        default: 4
+      max-params:
+        description: Parameters per function.
+        type: number
+        default: 5
+      max-statements:
+        description: Statements per function (function length).
+        type: number
+        default: 50
+      max-file-lines:
+        description: Lines per source file (checked when a PR makes a file longer than this).
+        type: number
+        default: 500
+      size-limits-block:
+        description: true = the size limits above block; false = they only warn.
+        type: boolean
+        default: false
+      pr-size-warn:
+        description: Changed lines (added + deleted) above which the PR gets a warning.
+        type: number
+        default: 400
+      pr-size-block:
+        description: Changed lines above which the PR is blocked (a maintainer can add the large-pr label).
+        type: number
+        default: 1000
+      coverage:
+        description: Run the Python tests with coverage of changed lines.
+        type: boolean
+        default: true
+      coverage-min:
+        description: Minimum coverage (percent) of changed Python lines; below it is a warning.
+        type: number
+        default: 80
+      python-install-command:
+        description: Command that installs the project's Python dependencies (for mypy and tests). Empty = auto.
         type: string
-        default: v1
-      gate-repository:
-        description: Repository that holds the gate tools (change only if you fork the gate).
-        type: string
-        default: stasshy/quality-gate
+        default: ''
       python-version:
         type: string
         default: '3.12'
       node-version:
         type: string
         default: '22'
-      python-install-command:
-        description: Command that installs the project's Python dependencies (for mypy and coverage). Empty = auto.
-        type: string
-        default: ''
-      coverage:
-        description: Run Python tests with coverage of changed lines.
-        type: boolean
-        default: true
       codeql:
-        description: Run CodeQL SAST (high/critical findings block).
+        description: Run CodeQL SAST. Private repositories need GitHub Advanced Security for it.
         type: boolean
         default: true
+      # ---------------- AI review ----------------
       ai-review:
-        description: Run the AI review (PR-Agent) for semantic rules. Needs the AI_API_KEY secret.
+        description: Run the AI review (PR-Agent). Needs the AI_API_KEY secret.
         type: boolean
         default: true
       ai-provider:
@@ -53,7 +96,7 @@ on:
         type: string
         default: gemini/gemini-3.8-flash
       ai-fallback-models:
-        description: JSON list of models to try if the main one is unavailable, e.g. '["gemini/gemini-3.8-flash-lite"]'.
+        description: JSON list of models to try if the main one is unavailable.
         type: string
         default: '[]'
       ai-auto-describe:
@@ -64,296 +107,682 @@ on:
         description: Post one-click code suggestions automatically.
         type: boolean
         default: true
-      license-deny:
-        description: Licenses that fail the dependency review.
+      # ---------------- Gate version ----------------
+      gate-ref:
+        description: Version of the gate's config files. Keep it equal to the @ref in your `uses:` line.
         type: string
-        default: GPL-2.0-only, GPL-2.0-or-later, GPL-3.0-only, GPL-3.0-or-later, AGPL-3.0-only, AGPL-3.0-or-later
-      docs-url:
-        description: Link target for "Read more" in comments.
+        default: v1
+      gate-repository:
+        description: Repository that holds the gate (change only if you fork it).
         type: string
-        default: https://github.com/stasshy/quality-gate/blob/v1/docs/code-quality.md
+        default: stasshy/quality-gate
     secrets:
       AI_API_KEY:
         description: API key for the AI review model.
         required: false
 
 env:
-  QG_DOCS_URL: ${{ inputs.docs-url }}
+  # ---------------- Company policy (fixed, projects cannot change it) ----------------
+  LINE_LENGTH: '100'
+  INDENT_WIDTH: '4'
+  QUOTE_STYLE: single
+  # Python rules that block. Every other rule selected in configs/ruff.toml only warns.
+  #   E9/F63/F7/F82 syntax and undefined names, B likely bugs, N naming, E722 bare except,
+  #   S110 swallowed exception, PLE pylint errors.
+  PY_BLOCK_RULES: E9,F63,F7,F82,B,N,E722,S110,PLE
+  PY_SIZE_RULES: C901,PLR0913,PLR0915,PLR1702
+  # clang-tidy checks that block, and checks that only warn.
+  CPP_BLOCK_CHECKS: bugprone-*,-bugprone-easily-swappable-parameters,clang-analyzer-*,readability-identifier-naming,modernize-use-trailing-return-type
+  CPP_WARN_CHECKS: cppcoreguidelines-*,-cppcoreguidelines-avoid-magic-numbers,-cppcoreguidelines-avoid-c-arrays,modernize-*,-modernize-use-trailing-return-type,performance-*,readability-*,-readability-identifier-naming,-readability-identifier-length,-readability-function-size,-readability-function-cognitive-complexity
+  CPP_SIZE_CHECKS: readability-function-size,readability-function-cognitive-complexity
+  LICENSE_DENY: GPL-2.0-only, GPL-2.0-or-later, GPL-3.0-only, GPL-3.0-or-later, AGPL-3.0-only, AGPL-3.0-or-later
+  VULN_BLOCK_SEVERITY: high
+  OVERRIDE_PERMISSIONS: admin maintain   # who may add the large-pr / deps-approved labels
+  REVIEWDOG_VERSION: v0.21.3
+  # ---------------- Per-repo settings, passed to the tools ----------------
+  ENFORCE: ${{ inputs.enforce }}
+  MAX_COMPLEXITY: ${{ inputs.max-complexity }}
+  MAX_NESTING: ${{ inputs.max-nesting }}
+  MAX_PARAMS: ${{ inputs.max-params }}
+  MAX_STATEMENTS: ${{ inputs.max-statements }}
+  MAX_FILE_LINES: ${{ inputs.max-file-lines }}
+  SIZE_SEVERITY: ${{ inputs.size-limits-block && 'error' || 'warn' }}
+  # ---------------- Run context ----------------
+  BASE: origin/${{ github.base_ref }}
+  REVIEWDOG_GITHUB_API_TOKEN: ${{ github.token }}
 
 jobs:
   detect:
     name: Detect languages
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    env:
-      PYTHONPATH: ${{ github.workspace }}/.qg/tools   # gate tools; never set for PR-Agent's container
     timeout-minutes: 5
     outputs:
-      python: ${{ steps.detect.outputs.python }}
-      typescript: ${{ steps.detect.outputs.typescript }}
-      cpp: ${{ steps.detect.outputs.cpp }}
-      deps: ${{ steps.detect.outputs.deps }}
+      python: ${{ steps.filter.outputs.python }}
+      typescript: ${{ steps.filter.outputs.typescript }}
+      cpp: ${{ steps.filter.outputs.cpp }}
+      deps: ${{ steps.filter.outputs.deps }}
       codeql_languages: ${{ steps.codeql.outputs.languages }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
         with:
-          fetch-depth: 0
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ inputs.gate-repository }}
-          ref: ${{ inputs.gate-ref }}
-          path: .qg
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ inputs.python-version }}
-      - run: pip install pyyaml==6.0.3
-      - id: detect
-        run: python -m quality_gate.detect
+          filters: |
+            python: ['**/*.py']
+            typescript: ['**/*.{ts,tsx,js,jsx,mjs,cjs}']
+            cpp: ['**/*.{c,cc,cpp,cxx,h,hh,hpp,hxx}']
+            deps: ['**/requirements*.txt', '**/pyproject.toml', '**/package.json', '**/package-lock.json', '**/vcpkg.json', '**/conanfile.*']
       - id: codeql
         env:
-          PY: ${{ steps.detect.outputs.python }}
-          TS: ${{ steps.detect.outputs.typescript }}
-          CPP: ${{ steps.detect.outputs.cpp }}
+          PY: ${{ steps.filter.outputs.python }}
+          TS: ${{ steps.filter.outputs.typescript }}
+          CPP: ${{ steps.filter.outputs.cpp }}
         run: |
           langs=()
-          [ "$PY" = "true" ] && langs+=('"python"')
-          [ "$TS" = "true" ] && langs+=('"javascript-typescript"')
-          [ "$CPP" = "true" ] && langs+=('"c-cpp"')
-          echo "languages=[$(IFS=,; echo "${langs[*]}")]" >> "$GITHUB_OUTPUT"
+          [ "$PY" = "true" ] && langs+=(python)
+          [ "$TS" = "true" ] && langs+=(javascript-typescript)
+          [ "$CPP" = "true" ] && langs+=(c-cpp)
+          echo "languages=$(IFS=,; echo "${langs[*]}")" >> "$GITHUB_OUTPUT"
 
   python:
     name: Python
     needs: detect
     if: needs.detect.outputs.python == 'true'
     runs-on: ubuntu-24.04
-    env:
-      PYTHONPATH: ${{ github.workspace }}/.qg/tools   # gate tools; never set for PR-Agent's container
-    timeout-minutes: 10
+    timeout-minutes: 15
+    outputs:
+      blocked: ${{ steps.result.outputs.blocked }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: ${{ inputs.gate-repository }}
           ref: ${{ inputs.gate-ref }}
           path: .qg
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ inputs.python-version }}
-          cache: pip
-          cache-dependency-path: .qg/tools/requirements.txt
-      - name: Install gate tools
-        run: pip install -r .qg/tools/requirements.txt
-      - name: Install project dependencies
+      - uses: reviewdog/action-setup@v1.5.0
+        with:
+          reviewdog_version: ${{ env.REVIEWDOG_VERSION }}
+      - name: Install tools and project dependencies
         env:
           INSTALL: ${{ inputs.python-install-command }}
         run: |
-          if [ -n "$INSTALL" ]; then eval "$INSTALL"; exit 0; fi
-          for f in requirements.txt requirements-dev.txt; do [ -f "$f" ] && pip install -r "$f" || true; done
-          if [ -f pyproject.toml ] && grep -q '^\[project\]' pyproject.toml; then pip install -e . || true; fi
-      - name: Run Python checks
+          pip install -q -r .qg/configs/python-tools.txt
+          if [ -n "$INSTALL" ]; then
+            eval "$INSTALL"
+          else
+            for f in requirements.txt requirements-dev.txt; do
+              if [ -f "$f" ]; then
+                pip install -q -r "$f" || echo "::warning title=Dependencies::Could not install $f; type checks may be incomplete."
+              fi
+            done
+            if [ -f pyproject.toml ] && grep -q '^\[project\]' pyproject.toml; then pip install -q -e . || true; fi
+          fi
+          git diff --name-only --diff-filter=ACMR "$BASE"...HEAD -- '*.py' > qg-py.txt
+          cat qg-py.txt
+
+      - name: ruff (block rules)
+        id: ruff_block
+        continue-on-error: true
+        run: |
+          mapfile -t files < qg-py.txt
+          [ ${#files[@]} -gt 0 ] || exit 0
+          block="$PY_BLOCK_RULES"; [ "$SIZE_SEVERITY" = error ] && block="$block,$PY_SIZE_RULES"
+          ruff check --config .qg/configs/ruff.toml --config "line-length=$LINE_LENGTH" \
+              --config "lint.mccabe.max-complexity=$MAX_COMPLEXITY" --config "lint.pylint.max-args=$MAX_PARAMS" \
+              --config "lint.pylint.max-statements=$MAX_STATEMENTS" --config "lint.pylint.max-nested-blocks=$MAX_NESTING" \
+              --select "$block" --force-exclude --exit-zero --output-format rdjson "${files[@]}" \
+            | jq '.diagnostics[].severity = "ERROR"' \
+            | reviewdog -f=rdjson -name="ruff" -reporter=github-pr-review -filter-mode=added -fail-level=error
+      - name: ruff (warn rules)
+        run: |
+          mapfile -t files < qg-py.txt
+          [ ${#files[@]} -gt 0 ] || exit 0
+          block="$PY_BLOCK_RULES"; [ "$SIZE_SEVERITY" = error ] && block="$block,$PY_SIZE_RULES"
+          ruff check --config .qg/configs/ruff.toml --config "line-length=$LINE_LENGTH" \
+              --config "lint.mccabe.max-complexity=$MAX_COMPLEXITY" --config "lint.pylint.max-args=$MAX_PARAMS" \
+              --config "lint.pylint.max-statements=$MAX_STATEMENTS" --config "lint.pylint.max-nested-blocks=$MAX_NESTING" \
+              --ignore "$block" --force-exclude --exit-zero --output-format rdjson "${files[@]}" \
+            | reviewdog -f=rdjson -name="ruff" -reporter=github-pr-review -filter-mode=added -fail-level=none
+      - name: Formatting (ruff format, suggested fixes)
+        id: format
+        continue-on-error: true
+        run: |
+          mapfile -t files < qg-py.txt
+          [ ${#files[@]} -gt 0 ] || exit 0
+          ruff format --config .qg/configs/ruff.toml --config "line-length=$LINE_LENGTH" \
+              --config "indent-width=$INDENT_WIDTH" --config "format.quote-style='$QUOTE_STYLE'" \
+              --force-exclude --quiet "${files[@]}"
+          git diff -- "${files[@]}" > qg-format.diff
+          git checkout -- .
+          reviewdog -f=diff -f.diff.strip=1 -name="formatting" -reporter=github-pr-review -filter-mode=added \
+              -fail-level=error < qg-format.diff
+      - name: Types (mypy)
+        id: mypy
+        continue-on-error: true
+        run: |
+          mapfile -t files < qg-py.txt
+          [ ${#files[@]} -gt 0 ] || exit 0
+          { mypy --config-file .qg/configs/mypy.ini "${files[@]}" || true; } \
+            | reviewdog -efm="%f:%l:%c: error: %m" -name="mypy" -reporter=github-pr-review -filter-mode=added -fail-level=error
+      - name: Dead code (vulture)
+        run: |
+          mapfile -t files < qg-py.txt
+          [ ${#files[@]} -gt 0 ] || exit 0
+          { vulture --min-confidence 80 "${files[@]}" || true; } \
+            | reviewdog -efm="%f:%l: %m" -name="vulture" -level=warning -reporter=github-pr-review \
+                -filter-mode=added -fail-level=none
+      - name: Circular imports (pylint) and import boundaries (import-linter)
+        id: imports
+        continue-on-error: true
+        run: |
+          status=0
+          # Report only cycles that involve a module the PR changed.
+          changed=$(sed 's#\.py$##; s#/__init__$##; s#/#.#g' qg-py.txt | paste -sd'|')
+          cycles=$(git ls-files -z '*.py' \
+            | xargs -0 pylint --disable=all --enable=cyclic-import --score=n --output-format=parseable 2>/dev/null \
+            | grep -E "Cyclic import" | grep -E "(^|[ (>])($changed)([ )]|$)" || true)
+          if [ -n "$cycles" ]; then
+            while IFS= read -r line; do echo "::error title=Circular import::${line#*: }"; done <<< "$cycles"
+            status=1
+          fi
+          # Import boundaries use the project's own import-linter contracts, if it has any.
+          if [ -f .importlinter ] || grep -qs '^\[tool\.importlinter\]' pyproject.toml || grep -qs '^\[importlinter' setup.cfg; then
+            lint-imports || { echo "::error title=Import boundaries::An import-linter contract is broken (see the log)."; status=1; }
+          fi
+          exit "$status"
+      - name: Tests and coverage of changed lines
+        id: tests
+        if: inputs.coverage
+        continue-on-error: true
         env:
-          QG_COVERAGE: ${{ inputs.coverage }}
-        run: python -m quality_gate.run_python
-      - uses: actions/upload-artifact@v4
-        with:
-          name: findings-python
-          path: qg-findings/
-          if-no-files-found: ignore
+          COVERAGE_MIN: ${{ inputs.coverage-min }}
+        run: |
+          if ! git ls-files | grep -Eq '(^|/)(tests?/.*\.py$|test_[^/]*\.py$|[^/]*_test\.py$)'; then
+            echo "No Python tests found; skipping."; exit 0
+          fi
+          status=0
+          # Measure the folders of the changed files, so files no test imports show up as uncovered.
+          cov=$(grep -Ev '(^|/)tests?/|(^|/)test_|_test\.py$' qg-py.txt | xargs -r -n1 dirname | sort -u | sed 's/^/--cov=/')
+          # shellcheck disable=SC2086  # one --cov option per folder
+          python -m pytest -q --ignore=.qg ${cov:---cov=.} --cov-report=xml:qg-coverage.xml || rc=$?
+          if [ "${rc:-0}" -ne 0 ] && [ "${rc:-0}" -ne 5 ]; then
+            echo "::error title=Tests::pytest failed (exit ${rc}). See the log."; status=1
+          fi
+          if [ -f qg-coverage.xml ]; then
+            diff-cover qg-coverage.xml --compare-branch="$BASE" --fail-under="$COVERAGE_MIN" --format markdown:qg-coverage.md \
+              || echo "::warning title=Coverage::Changed lines are less than ${COVERAGE_MIN}% covered by tests (see the job summary)."
+            cat qg-coverage.md >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+          exit "$status"
+      - name: Result
+        id: result
+        if: always()
+        env:
+          BLOCKED: ${{ contains(steps.*.outcome, 'failure') }}
+        run: |
+          echo "blocked=$BLOCKED" >> "$GITHUB_OUTPUT"
+          if [ "$BLOCKED" = true ]; then
+            echo "::warning title=Python::Block findings. See the review comments and the failed steps above."
+            [ "$ENFORCE" = true ] && exit 1
+          fi
+          exit 0
 
   typescript:
     name: TypeScript/React
     needs: detect
     if: needs.detect.outputs.typescript == 'true'
     runs-on: ubuntu-24.04
-    env:
-      PYTHONPATH: ${{ github.workspace }}/.qg/tools   # gate tools; never set for PR-Agent's container
-    timeout-minutes: 10
+    timeout-minutes: 15
+    outputs:
+      blocked: ${{ steps.result.outputs.blocked }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: ${{ inputs.gate-repository }}
           ref: ${{ inputs.gate-ref }}
           path: .qg
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ inputs.python-version }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: ${{ inputs.node-version }}
-          cache: npm
-          cache-dependency-path: .qg/node/package-lock.json
-      - name: Install gate tools
-        run: |
-          pip install pyyaml==6.0.3
-          npm ci --prefix .qg/node --no-audit --no-fund
-      - name: Run TypeScript/React checks
-        run: python -m quality_gate.run_ts
-      - uses: actions/upload-artifact@v4
+      - uses: reviewdog/action-setup@v1.5.0
         with:
-          name: findings-typescript
-          path: qg-findings/
-          if-no-files-found: ignore
+          reviewdog_version: ${{ env.REVIEWDOG_VERSION }}
+      - name: Install tools and project dependencies
+        run: |
+          npm ci --prefix .qg/node --no-audit --no-fund
+          git diff --name-only --diff-filter=ACMR "$BASE"...HEAD -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' > qg-ts.txt
+          # Each changed file belongs to the nearest folder with a package.json (monorepos have several).
+          nearest() { local d; d=$(dirname "$1"); while [ "$d" != . ] && [ ! -f "$d/$2" ]; do d=$(dirname "$d"); done; [ -f "$d/$2" ] && echo "$d"; }
+          while read -r f; do nearest "$f" package.json; done < qg-ts.txt | sort -u > qg-ts-roots.txt
+          while read -r f; do nearest "$f" tsconfig.json; done < qg-ts.txt | sort -u > qg-tsconfigs.txt
+          while read -r root; do
+            if [ -f "$root/package-lock.json" ]; then (cd "$root" && npm ci --ignore-scripts --no-audit --no-fund) || true
+            else (cd "$root" && npm install --ignore-scripts --no-audit --no-fund --no-package-lock) || true; fi
+          done < qg-ts-roots.txt
+          cat qg-ts.txt
+      - name: ESLint
+        id: eslint
+        continue-on-error: true
+        run: |
+          mapfile -t files < qg-ts.txt
+          [ ${#files[@]} -gt 0 ] || exit 0
+          { .qg/node/node_modules/.bin/eslint --config .qg/node/eslint.config.mjs --no-warn-ignored \
+              --format .qg/node/node_modules/eslint-formatter-rdjson/index.js "${files[@]}" || true; } \
+            | reviewdog -f=rdjson -name="eslint" -reporter=github-pr-review -filter-mode=added -fail-level=error
+      - name: Types (tsc --strict)
+        id: tsc
+        continue-on-error: true
+        run: |
+          status=0
+          while read -r dir; do
+            { .qg/node/node_modules/.bin/tsc --noEmit --strict --pretty false -p "$dir" || true; } \
+              | reviewdog -f=tsc -name="tsc" -reporter=github-pr-review -filter-mode=added -fail-level=error || status=1
+          done < qg-tsconfigs.txt
+          exit "$status"
+      - name: Formatting (Prettier, suggested fixes)
+        id: format
+        continue-on-error: true
+        run: |
+          mapfile -t files < qg-ts.txt
+          [ ${#files[@]} -gt 0 ] || exit 0
+          .qg/node/node_modules/.bin/prettier --config .qg/node/prettier.config.cjs --log-level warn --write "${files[@]}"
+          git diff -- "${files[@]}" > qg-format.diff
+          git checkout -- .
+          reviewdog -f=diff -f.diff.strip=1 -name="formatting" -reporter=github-pr-review -filter-mode=added \
+              -fail-level=error < qg-format.diff
+      - name: Circular imports and import boundaries (dependency-cruiser)
+        id: depcruise
+        continue-on-error: true
+        run: |
+          status=0
+          while read -r root; do
+            cfg=.qg/node/dependency-cruiser.cjs     # company default: no circular imports
+            for own in .dependency-cruiser.cjs .dependency-cruiser.js .dependency-cruiser.json; do
+              [ -f "$root/$own" ] && cfg="$root/$own"
+            done
+            out=$(.qg/node/node_modules/.bin/depcruise --config "$cfg" --output-type err "$root" 2>&1) && continue
+            # Report only violations that involve a changed file.
+            hits=$(grep -F -f qg-ts.txt <<< "$out" || true)
+            if [ -n "$hits" ]; then
+              while IFS= read -r line; do echo "::error title=Import rule (dependency-cruiser)::$line"; done <<< "$hits"
+              status=1
+            fi
+          done < qg-ts-roots.txt
+          exit "$status"
+      - name: Result
+        id: result
+        if: always()
+        env:
+          BLOCKED: ${{ contains(steps.*.outcome, 'failure') }}
+        run: |
+          echo "blocked=$BLOCKED" >> "$GITHUB_OUTPUT"
+          if [ "$BLOCKED" = true ]; then
+            echo "::warning title=TypeScript::Block findings. See the review comments and the failed steps above."
+            [ "$ENFORCE" = true ] && exit 1
+          fi
+          exit 0
 
   cpp:
     name: C++
     needs: detect
     if: needs.detect.outputs.cpp == 'true'
     runs-on: ubuntu-24.04
-    env:
-      PYTHONPATH: ${{ github.workspace }}/.qg/tools   # gate tools; never set for PR-Agent's container
-    timeout-minutes: 15
+    timeout-minutes: 20
+    outputs:
+      blocked: ${{ steps.result.outputs.blocked }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: ${{ inputs.gate-repository }}
           ref: ${{ inputs.gate-ref }}
           path: .qg
-      - uses: actions/setup-python@v5
+      - uses: reviewdog/action-setup@v1.5.0
         with:
-          python-version: ${{ inputs.python-version }}
-      - name: Install gate tools
+          reviewdog_version: ${{ env.REVIEWDOG_VERSION }}
+      - name: Prepare clang-tidy config and compile database
+        id: prep
         run: |
-          pip install pyyaml==6.0.3
-          sudo apt-get update -q
-          sudo apt-get install -y -q cppcheck clang-tidy-18 clang-format-18
-      - name: Run C++ checks
-        run: python -m quality_gate.run_cpp
-      - uses: actions/upload-artifact@v4
+          sudo apt-get update -q && sudo apt-get install -y -q cppcheck clang-format-18
+          git diff --name-only --diff-filter=ACMR "$BASE"...HEAD -- '*.c' '*.cc' '*.cpp' '*.cxx' '*.h' '*.hh' '*.hpp' '*.hxx' > qg-cpp.txt
+          # Company clang-tidy options with this repo's limits filled in.
+          sed -e "s/@MAX_COMPLEXITY@/$MAX_COMPLEXITY/" -e "s/@MAX_STATEMENTS@/$MAX_STATEMENTS/" \
+              -e "s/@MAX_PARAMS@/$MAX_PARAMS/" -e "s/@MAX_NESTING@/$MAX_NESTING/" .qg/configs/clang-tidy.yaml > .clang-tidy
+          block="$CPP_BLOCK_CHECKS"; warn="$CPP_WARN_CHECKS"
+          if [ "$SIZE_SEVERITY" = error ]; then block="$block,$CPP_SIZE_CHECKS"; else warn="$warn,$CPP_SIZE_CHECKS"; fi
+          echo "block=$block" >> "$GITHUB_OUTPUT"
+          echo "warn=$warn" >> "$GITHUB_OUTPUT"
+          # A compile database makes clang-tidy accurate. CMake projects get one; others run without.
+          root=$(git ls-files 'CMakeLists.txt' '*/CMakeLists.txt' | awk -F/ '{print NF, $0}' | sort -n | head -1 | cut -d' ' -f2-)
+          if [ -n "$root" ] && cmake -S "$(dirname "$root")" -B qg-build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON > /dev/null; then
+            echo "database=qg-build" >> "$GITHUB_OUTPUT"
+          fi
+      - name: clang-tidy (block checks)
+        id: tidy_block
+        uses: cpp-linter/cpp-linter-action@v2.24.3
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         with:
-          name: findings-cpp
-          path: qg-findings/
-          if-no-files-found: ignore
+          version: '18'
+          style: ''                          # formatting is checked in its own step below
+          tidy-checks: ${{ steps.prep.outputs.block }}
+          database: ${{ steps.prep.outputs.database }}
+          lines-changed-only: true
+          tidy-review: true
+          passive-reviews: true
+          file-annotations: false
+          step-summary: true
+          ignore: .github|.qg|qg-build
+      - name: clang-tidy (warn checks)
+        uses: cpp-linter/cpp-linter-action@v2.24.3
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          version: '18'
+          style: ''
+          tidy-checks: ${{ steps.prep.outputs.warn }}
+          database: ${{ steps.prep.outputs.database }}
+          lines-changed-only: true
+          tidy-review: true
+          passive-reviews: true
+          file-annotations: false
+          ignore: .github|.qg|qg-build
+      - name: clang-tidy block result
+        id: tidy_result
+        continue-on-error: true
+        env:
+          FAILED: ${{ steps.tidy_block.outputs.clang-tidy-checks-failed }}
+        run: |
+          if [ "${FAILED:-0}" != 0 ]; then echo "::error title=clang-tidy::Blocking clang-tidy findings (see the review)."; exit 1; fi
+      - name: Formatting (clang-format, suggested fixes)
+        id: format
+        continue-on-error: true
+        run: |
+          mapfile -t files < qg-cpp.txt
+          [ ${#files[@]} -gt 0 ] || exit 0
+          clang-format-18 -i --style="{BasedOnStyle: LLVM, IndentWidth: $INDENT_WIDTH, ColumnLimit: $LINE_LENGTH}" "${files[@]}"
+          git diff -- "${files[@]}" > qg-format.diff
+          git checkout -- .
+          reviewdog -f=diff -f.diff.strip=1 -name="formatting" -reporter=github-pr-review -filter-mode=added \
+              -fail-level=error < qg-format.diff
+      - name: cppcheck
+        id: cppcheck
+        continue-on-error: true
+        run: |
+          mapfile -t files < qg-cpp.txt
+          [ ${#files[@]} -gt 0 ] || exit 0
+          # cppcheck "error" blocks; warning/style/performance/portability only comment.
+          cppcheck --enable=warning,style,performance,portability --inline-suppr --quiet \
+              --template='{file}:{line}:{column}: {severity}: {message} [{id}]' "${files[@]}" 2>&1 \
+            | sed -E 's/: (style|performance|portability|information): /: warning: /' \
+            | reviewdog -efm="%f:%l:%c: %trror: %m" -efm="%f:%l:%c: %tarning: %m" -name="cppcheck" \
+                -reporter=github-pr-review -filter-mode=added -fail-level=error
+      - name: Result
+        id: result
+        if: always()
+        env:
+          BLOCKED: ${{ contains(steps.*.outcome, 'failure') }}
+        run: |
+          echo "blocked=$BLOCKED" >> "$GITHUB_OUTPUT"
+          if [ "$BLOCKED" = true ]; then
+            echo "::warning title=C++::Block findings. See the review comments and the failed steps above."
+            [ "$ENFORCE" = true ] && exit 1
+          fi
+          exit 0
 
-  cross:
+  hygiene:
     name: Cross-language and PR hygiene
     needs: detect
     runs-on: ubuntu-24.04
-    env:
-      PYTHONPATH: ${{ github.workspace }}/.qg/tools   # gate tools; never set for PR-Agent's container
-    timeout-minutes: 10
+    timeout-minutes: 15
+    outputs:
+      blocked: ${{ steps.result.outputs.blocked }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: ${{ inputs.gate-repository }}
           ref: ${{ inputs.gate-ref }}
           path: .qg
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ inputs.python-version }}
-          cache: pip
-          cache-dependency-path: .qg/tools/requirements*.txt
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: ${{ inputs.node-version }}
-          cache: npm
-          cache-dependency-path: .qg/node/package-lock.json
-      - name: Install gate tools
+      - uses: reviewdog/action-setup@v1.5.0
+        with:
+          reviewdog_version: ${{ env.REVIEWDOG_VERSION }}
+      - name: Install tools
         run: |
-          pip install -r .qg/tools/requirements.txt -r .qg/tools/requirements-semgrep.txt
+          pip install -q -r .qg/configs/semgrep.txt
           npm ci --prefix .qg/node --no-audit --no-fund
+          # Official gitleaks binary (the gitleaks-action needs a paid licence for organisation repos).
           curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
             | sudo tar xz -C /usr/local/bin gitleaks
-      - name: Run cross-language checks
-        run: python -m quality_gate.run_cross
-      - uses: actions/upload-artifact@v4
-        with:
-          name: findings-cross
-          path: qg-findings/
-          if-no-files-found: ignore
+          git diff --name-only --diff-filter=ACMR "$BASE"...HEAD > qg-changed.txt
+      - name: Secrets (gitleaks)
+        id: secrets
+        continue-on-error: true
+        run: |
+          gitleaks git --log-opts="$BASE..HEAD" --report-format sarif --report-path qg-gitleaks.sarif \
+              --exit-code 0 --no-banner --redact .
+          jq '(.runs[].results[]?.level) = "error"' qg-gitleaks.sarif \
+            | reviewdog -f=sarif -name="gitleaks" -reporter=github-pr-review -filter-mode=added -fail-level=error
+      - name: Semgrep (vague names, C++ leftovers)
+        id: semgrep
+        continue-on-error: true
+        run: |
+          mapfile -t files < qg-changed.txt
+          [ ${#files[@]} -gt 0 ] || exit 0
+          SEMGREP_ENABLE_VERSION_CHECK=0 semgrep scan --config .qg/configs/semgrep.yml --metrics=off --quiet --sarif --output qg-semgrep.sarif "${files[@]}" || true
+          reviewdog -f=sarif -name="semgrep" -reporter=github-pr-review -filter-mode=added -fail-level=error < qg-semgrep.sarif
+      - name: Duplication (jscpd)
+        run: |
+          .qg/node/node_modules/.bin/jscpd --min-lines 10 --reporters sarif --output qg-jscpd --silent \
+              --ignore '**/node_modules/**,**/.qg/**,**/dist/**,**/build/**,**/*.min.js' . || true
+          reviewdog -f=sarif -name="duplication" -level=warning -reporter=github-pr-review -filter-mode=added \
+              -fail-level=none < qg-jscpd/jscpd-report.sarif
+      - name: PR hygiene (size, new dependencies, binaries, tests, file length, header guards)
+        id: pr
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_SIZE_WARN: ${{ inputs.pr-size-warn }}
+          PR_SIZE_BLOCK: ${{ inputs.pr-size-block }}
+        run: |
+          errors=0
+          error() { echo "::error $1"; errors=$((errors + 1)); }
+          # An override label counts only if someone with an allowed permission added it.
+          label_ok() {
+            jq -e --arg l "$1" 'index($l)' <<< "$LABELS" > /dev/null || return 1
+            local who perm
+            who=$(gh api "repos/$REPO/issues/$PR/events" --paginate \
+                    --jq ".[] | select(.event == \"labeled\" and .label.name == \"$1\") | .actor.login" | tail -1 || true)
+            perm=$(gh api "repos/$REPO/collaborators/$who/permission" --jq .permission 2>/dev/null || echo none)
+            if [[ " $OVERRIDE_PERMISSIONS " == *" $perm "* ]]; then return 0; fi
+            echo "::warning title=Override label::'$1' was added by $who ($perm); only $OVERRIDE_PERMISSIONS count."
+            return 1
+          }
+          src_re='\.(py|ts|tsx|js|jsx|c|cc|cpp|cxx|h|hh|hpp|hxx)$'
+          test_re='(^|/)(tests?|__tests__)/|(^|/)test_|_test\.|\.test\.|\.spec\.'
+
+          # PR size (lock files and minified files do not count).
+          size=$(git diff --numstat "$BASE"...HEAD -- . ':(exclude)*.lock' ':(exclude)*package-lock.json' ':(exclude)*.min.js' \
+                 | awk '$1 != "-" {s += $1 + $2} END {print s + 0}')
+          if [ "$size" -gt "$PR_SIZE_BLOCK" ]; then
+            if label_ok large-pr; then echo "::warning title=PR size::$size changed lines (large-pr label accepted)."
+            else error "title=PR size::$size changed lines (limit $PR_SIZE_BLOCK). Split the PR, or a maintainer adds the large-pr label."; fi
+          elif [ "$size" -gt "$PR_SIZE_WARN" ]; then
+            echo "::warning title=PR size::$size changed lines (warning above $PR_SIZE_WARN). Smaller PRs get better reviews."
+          fi
+
+          # New dependencies (requirements*.txt, pyproject.toml, package.json, vcpkg.json).
+          new_deps=$(git diff -U0 "$BASE"...HEAD -- '*requirements*.txt' '*pyproject.toml' '*vcpkg.json' \
+                     | grep -E '^\+[[:space:]]*"?[A-Za-z0-9_.-]+[[:space:]]*([<>=!~;\[",]|$)' | grep -vE '^\+\+\+|^\+[[:space:]]*#' || true)
+          while read -r pkg; do
+            [ -n "$pkg" ] || continue
+            old=$(git show "$BASE:$pkg" 2>/dev/null | jq -r '[.dependencies, .devDependencies, .peerDependencies] | add // {} | keys[]' || true)
+            new=$(jq -r '[.dependencies, .devDependencies, .peerDependencies] | add // {} | keys[]' "$pkg")
+            added=$(comm -13 <(sort <<< "$old") <(sort <<< "$new") | paste -sd, -)
+            [ -n "$added" ] && new_deps="$new_deps"$'\n'"$pkg: $added"
+          done < <(grep -E '(^|/)package\.json$' qg-changed.txt || true)
+          if [ -n "${new_deps//[[:space:]]/}" ]; then
+            if label_ok deps-approved; then echo "::warning title=New dependency::New dependencies approved with deps-approved."
+            else error "title=New dependency::New dependencies need approval (a maintainer adds the deps-approved label): $(echo "$new_deps" | sed 's/^+//' | paste -sd' ' -)"; fi
+          fi
+
+          # Binary and generated files.
+          while IFS=$'\t' read -r add _ path; do
+            if [[ "$path" =~ (^|/)(dist|build|out|__pycache__|\.next)/ || "$path" =~ \.(min\.js|pyc|o|so|dll|exe|class)$ ]]; then
+              error "file=$path,title=Generated file::Generated or build output committed: $path. Add it to .gitignore."
+            elif [ "$add" = "-" ] && [ -f "$path" ] && [ "$(stat -c %s "$path")" -gt 1048576 ]; then
+              error "file=$path,title=Large binary::Binary file over 1 MiB: $path. Use Git LFS or an artifact store."
+            fi
+          done < <(git diff --numstat "$BASE"...HEAD)
+
+          # Source changed without any test change.
+          if grep -E "$src_re" qg-changed.txt | grep -Evq "$test_re" && ! grep -Eq "$test_re" qg-changed.txt; then
+            echo "::warning title=Tests::Source files changed but no test files did. Add or update tests."
+          fi
+
+          # File length: only when the PR makes a file longer than the limit.
+          while read -r f; do
+            [ -f "$f" ] || continue
+            now=$(wc -l < "$f"); before=$({ git show "$BASE:$f" 2>/dev/null || true; } | wc -l)
+            if [ "$now" -gt "$MAX_FILE_LINES" ] && [ "$now" -gt "$before" ]; then
+              msg="file=$f,title=File length::$f has $now lines (limit $MAX_FILE_LINES). Split it."
+              if [ "$SIZE_SEVERITY" = error ]; then error "$msg"; else echo "::warning $msg"; fi
+            fi
+          done < <(grep -E "$src_re" qg-changed.txt || true)
+
+          # C++ headers must use #pragma once (team convention).
+          while read -r f; do
+            [ -f "$f" ] && ! grep -q '^[[:space:]]*#pragma once' "$f" \
+              && error "file=$f,line=1,title=Header guard::Add #pragma once at the top of $f."
+          done < <(grep -E '\.(h|hh|hpp|hxx)$' qg-changed.txt || true)
+
+          echo "PR size: $size changed lines; $errors blocking hygiene findings."
+          [ "$errors" -eq 0 ]
+      - name: Result
+        id: result
+        if: always()
+        env:
+          BLOCKED: ${{ contains(steps.*.outcome, 'failure') }}
+        run: |
+          echo "blocked=$BLOCKED" >> "$GITHUB_OUTPUT"
+          if [ "$BLOCKED" = true ]; then
+            echo "::warning title=Hygiene::Block findings. See the review comments and the failed steps above."
+            [ "$ENFORCE" = true ] && exit 1
+          fi
+          exit 0
 
   deps:
     name: Dependencies
     needs: detect
     if: needs.detect.outputs.deps == 'true'
     runs-on: ubuntu-24.04
-    env:
-      PYTHONPATH: ${{ github.workspace }}/.qg/tools   # gate tools; never set for PR-Agent's container
     timeout-minutes: 10
+    outputs:
+      blocked: ${{ steps.result.outputs.blocked }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ inputs.gate-repository }}
-          ref: ${{ inputs.gate-ref }}
-          path: .qg
-      - name: Dependency review
+      - uses: actions/checkout@v5
+      - name: Dependency review (vulnerabilities and licences)
         id: review
-        uses: actions/dependency-review-action@v4
         continue-on-error: true
+        uses: actions/dependency-review-action@v4.9.0
         with:
-          fail-on-severity: critical
-          deny-licenses: ${{ inputs.license-deny }}
-          comment-summary-in-pr: never
-      - uses: actions/setup-python@v5
+          fail-on-severity: ${{ env.VULN_BLOCK_SEVERITY }}
+          deny-licenses: ${{ env.LICENSE_DENY }}
+          comment-summary-in-pr: on-failure
+      - name: Find Python requirement files
+        id: req
+        run: echo "files=$(git ls-files '*requirements*.txt' | paste -sd' ' -)" >> "$GITHUB_OUTPUT"
+      - name: Python vulnerabilities (pip-audit)
+        id: pipaudit
+        if: steps.req.outputs.files != ''
+        continue-on-error: true
+        uses: pypa/gh-action-pip-audit@v1.1.0
         with:
-          python-version: ${{ inputs.python-version }}
-      - name: Install gate tools
-        run: pip install -r .qg/tools/requirements.txt
-      - name: Collect dependency findings
+          inputs: ${{ steps.req.outputs.files }}
+      - name: npm vulnerabilities (npm audit)
+        id: npmaudit
+        continue-on-error: true
+        run: |
+          status=0
+          while read -r lock; do
+            (cd "$(dirname "$lock")" && npm audit --package-lock-only --audit-level="$VULN_BLOCK_SEVERITY") \
+              || { echo "::error file=$lock,title=npm audit::Vulnerable packages ($VULN_BLOCK_SEVERITY or worse) in $lock."; status=1; }
+          done < <(git ls-files '*package-lock.json')
+          exit "$status"
+      - name: Result
+        id: result
+        if: always()
         env:
-          QG_DR_VULNS: ${{ steps.review.outputs.vulnerable-changes }}
-          QG_DR_LICENSES: ${{ steps.review.outputs.invalid-license-changes }}
-        run: python -m quality_gate.run_deps
-      - uses: actions/upload-artifact@v4
-        with:
-          name: findings-deps
-          path: qg-findings/
-          if-no-files-found: ignore
+          BLOCKED: ${{ contains(steps.*.outcome, 'failure') }}
+        run: |
+          echo "blocked=$BLOCKED" >> "$GITHUB_OUTPUT"
+          if [ "$BLOCKED" = true ]; then
+            echo "::warning title=Dependencies::Block findings. See the failed steps above."
+            [ "$ENFORCE" = true ] && exit 1
+          fi
+          exit 0
 
   codeql:
     name: CodeQL
     needs: detect
-    if: inputs.codeql && needs.detect.outputs.codeql_languages != '[]'
+    if: inputs.codeql && needs.detect.outputs.codeql_languages != ''
     runs-on: ubuntu-24.04
-    env:
-      PYTHONPATH: ${{ github.workspace }}/.qg/tools   # gate tools; never set for PR-Agent's container
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        language: ${{ fromJSON(needs.detect.outputs.codeql_languages) }}
+    timeout-minutes: 30
+    outputs:
+      blocked: ${{ steps.result.outputs.blocked }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
-          repository: ${{ inputs.gate-repository }}
-          ref: ${{ inputs.gate-ref }}
-          path: .qg
-      - uses: github/codeql-action/init@v3
+          fetch-depth: 0
+      - uses: reviewdog/action-setup@v1.5.0
         with:
-          languages: ${{ matrix.language }}
+          reviewdog_version: ${{ env.REVIEWDOG_VERSION }}
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ needs.detect.outputs.codeql_languages }}
           build-mode: none
           queries: security-extended
-      - uses: github/codeql-action/analyze@v3
+      - uses: github/codeql-action/analyze@v4
         with:
-          category: /language:${{ matrix.language }}
           output: qg-sarif
           upload: never
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ inputs.python-version }}
-      - name: Convert results
+      - name: Comment findings (error level blocks)
+        id: report
+        continue-on-error: true
         run: |
-          pip install pyyaml==6.0.3
-          python -m quality_gate.convert_sarif qg-sarif "${{ matrix.language }}"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: findings-codeql-${{ matrix.language }}
-          path: qg-findings/
-          if-no-files-found: ignore
+          for f in qg-sarif/*.sarif; do
+            reviewdog -f=sarif -name="codeql" -reporter=github-pr-review -filter-mode=added -fail-level=error < "$f"
+          done
+      - name: Result
+        id: result
+        if: always()
+        env:
+          BLOCKED: ${{ contains(steps.*.outcome, 'failure') }}
+        run: |
+          echo "blocked=$BLOCKED" >> "$GITHUB_OUTPUT"
+          if [ "$BLOCKED" = true ] && [ "$ENFORCE" = true ]; then exit 1; fi
+          exit 0
 
   ai-review:
     name: AI review
@@ -376,9 +805,7 @@ jobs:
           else
             echo "present=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@v4
-        if: steps.key.outputs.present == 'true'
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         if: steps.key.outputs.present == 'true'
         with:
           repository: ${{ inputs.gate-repository }}
@@ -388,13 +815,9 @@ jobs:
         id: rules
         if: steps.key.outputs.present == 'true'
         run: |
-          file=.qg/defaults/ai-rules.md
+          file=.qg/configs/ai-rules.md
           [ -f .github/quality-gate/ai-rules.md ] && file=.github/quality-gate/ai-rules.md
-          {
-            echo 'text<<QG_EOF'
-            cat "$file"
-            echo 'QG_EOF'
-          } >> "$GITHUB_OUTPUT"
+          { echo 'text<<QG_EOF'; cat "$file"; echo 'QG_EOF'; } >> "$GITHUB_OUTPUT"
       - name: PR-Agent
         id: pragent
         if: steps.key.outputs.present == 'true'
@@ -421,50 +844,52 @@ jobs:
       - name: Report if the AI was unavailable
         if: steps.pragent.outcome == 'failure'
         run: |
-          echo "::warning title=AI review::The AI provider did not answer (busy, rate limit or wrong key). See the PR-Agent step log. Comment /review on the PR to retry."
-          {
-            echo "### AI review unavailable"
-            echo "The AI provider did not answer (busy, rate limit or wrong key). The quality gate decision is not affected."
-            echo "Comment \`/review\` on the PR to retry."
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning title=AI review::The AI provider did not answer (busy, rate limit or wrong key). Comment /review on the PR to retry."
 
   decision:
     name: decision
-    needs: [detect, python, typescript, cpp, cross, deps, codeql]
+    needs: [detect, python, typescript, cpp, hygiene, deps, codeql]
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    env:
-      PYTHONPATH: ${{ github.workspace }}/.qg/tools   # gate tools; never set for PR-Agent's container
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ inputs.gate-repository }}
-          ref: ${{ inputs.gate-ref }}
-          path: .qg
-      - uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          pattern: findings-*
-          path: qg-findings
-          merge-multiple: true
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ inputs.python-version }}
-      - run: pip install pyyaml==6.0.3
-      - name: Classify, comment and decide
+      - name: Summarise
+        id: summary
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          QG_JOB_RESULTS: ${{ toJSON(needs) }}
+          NEEDS: ${{ toJSON(needs) }}
+          DOCS: https://github.com/${{ inputs.gate-repository }}/blob/${{ inputs.gate-ref }}/docs/code-quality.md
         run: |
-          mkdir -p qg-findings
-          python -m quality_gate.classify qg-findings
-      - uses: actions/upload-artifact@v4
-        if: always()
+          rows=$(jq -r 'to_entries[] | select(.key != "detect")
+            | "| \(.key) | \(if .value.result == "skipped" then "➖ not run"
+                elif .value.outputs.blocked == "true" then "🔴 block findings"
+                elif .value.result != "success" then "❗ job failed (see its log)"
+                else "✅ no block findings" end) |"' <<< "$NEEDS")
+          blocked=$(jq '[to_entries[] | select(.key != "detect")
+            | select(.value.outputs.blocked == "true" or (.value.result != "success" and .value.result != "skipped"))] | length' <<< "$NEEDS")
+          if [ "$blocked" -eq 0 ]; then status="✅ **Passed**"
+          elif [ "$ENFORCE" = true ]; then status="🔴 **Blocked**: fix the 🔴 findings in the review comments."
+          else status="🟡 **Shadow mode**: these findings would block once enforce is on. Nothing is blocked yet."; fi
+          {
+            echo "## Quality gate"
+            echo
+            echo "$status"
+            echo
+            echo "| Check | Result |"
+            echo "| --- | --- |"
+            echo "$rows"
+            echo
+            echo "Findings are posted as review comments on the changed lines; warnings never block."
+            echo "Rules and per-repo settings: [code quality guide]($DOCS)."
+          } > qg-summary.md
+          cat qg-summary.md >> "$GITHUB_STEP_SUMMARY"
+          echo "blocked=$blocked" >> "$GITHUB_OUTPUT"
+      - uses: marocchino/sticky-pull-request-comment@v3
         with:
-          name: quality-gate-results
-          path: qg-results.json
-          if-no-files-found: ignore
+          header: quality-gate
+          path: qg-summary.md
+      - name: Decide
+        env:
+          BLOCKED: ${{ steps.summary.outputs.blocked }}
+        run: |
+          if [ "$BLOCKED" -gt 0 ] && [ "$ENFORCE" = true ]; then exit 1; fi
+          exit 0

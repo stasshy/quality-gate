@@ -1,4 +1,5 @@
-# Tests for the gate itself: unit tests, docs up to date, workflow syntax.
+# Tests for the gate itself: workflow syntax (with shellcheck on every run: block), the installer,
+# and the gate's bash steps run against a small sample PR.
 name: CI
 
 on:
@@ -12,31 +13,35 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-          cache: pip
-          cache-dependency-path: tools/requirements.txt
-      - run: pip install -r tools/requirements.txt
-      - name: Unit tests
-        run: python -m pytest -q tests
-      - name: Docs match the rules
-        run: PYTHONPATH=tools python -m quality_gate.build_docs --check
-      - name: Lint workflows
+      - name: Lint workflows (actionlint + shellcheck)
         run: |
+          pip install -q shellcheck-py==0.11.0.1
           curl -sSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
             | tar xz actionlint
           ./actionlint .github/workflows/*.yml templates/caller-workflow.yml
       - name: Lint and test the installer
         run: |
-          pip install shellcheck-py==0.11.0.1
           shellcheck install.sh
           tmp=$(mktemp -d) && cd "$tmp" && git init -q -b main && git remote add origin https://github.com/o/r.git
           bash "$GITHUB_WORKSPACE/install.sh"
-          "$GITHUB_WORKSPACE/actionlint" .github/workflows/quality-gate.yml
-          bash "$GITHUB_WORKSPACE/install.sh" --no-ai --no-codeql
+          diff "$GITHUB_WORKSPACE/templates/caller-workflow.yml" .github/workflows/quality-gate.yml
+          bash "$GITHUB_WORKSPACE/install.sh" --no-ai --no-codeql --enforce
           grep -q 'codeql: false' .github/workflows/quality-gate.yml
+          grep -q 'enforce: true' .github/workflows/quality-gate.yml
           "$GITHUB_WORKSPACE/actionlint" .github/workflows/quality-gate.yml
+      - name: Run the gate's Python steps on a sample PR
+        run: |
+          pip install -q -r configs/python-tools.txt pyyaml==6.0.3
+          curl -sSL https://github.com/reviewdog/reviewdog/releases/download/v0.21.3/reviewdog_0.21.3_Linux_x86_64.tar.gz \
+            | tar xz -C /usr/local/bin reviewdog
+          bash tests/sample-pr.sh /tmp/sample
+          python tests/run_local.py /tmp/sample python | tee /tmp/run.log
+          grep -q 'bare-except' /tmp/run.log           # a block rule fired
+          grep -q 'too-many-nested-blocks' /tmp/run.log  # a per-repo limit fired
+          ! grep -q 'start:{line:[1-5] ' /tmp/run.log  # nothing reported on the unchanged lines 1-5

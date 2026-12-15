@@ -1,0 +1,24 @@
+# Company clang-tidy options. The workflow copies this to .clang-tidy and fills in the per-repo limits
+# (@MAX_...@) with sed. Which checks run, and which of them block, is set in gate.yml (CPP_*_CHECKS).
+Checks: '-*'
+HeaderFilterRegex: '.*'
+CheckOptions:
+  readability-identifier-naming.NamespaceCase: lower_case
+  readability-identifier-naming.ClassCase: CamelCase
+  readability-identifier-naming.StructCase: CamelCase
+  readability-identifier-naming.EnumCase: CamelCase
+  readability-identifier-naming.FunctionCase: lower_case
+  readability-identifier-naming.MethodCase: lower_case
+  readability-identifier-naming.VariableCase: lower_case
+  readability-identifier-naming.ParameterCase: lower_case
+  readability-identifier-naming.MemberCase: lower_case
+  readability-identifier-naming.PrivateMemberSuffix: _
+  readability-identifier-naming.ConstexprVariableCase: CamelCase
+  readability-identifier-naming.ConstexprVariablePrefix: k
+  readability-identifier-naming.GlobalConstantCase: CamelCase
+  readability-identifier-naming.GlobalConstantPrefix: k
+  readability-function-cognitive-complexity.Threshold: '@MAX_COMPLEXITY@'
+  readability-function-size.StatementThreshold: '@MAX_STATEMENTS@'
+  readability-function-size.ParameterThreshold: '@MAX_PARAMS@'
+  readability-function-size.NestingThreshold: '@MAX_NESTING@'
+  readability-magic-numbers.IgnoredIntegerValues: '0;1;2;-1'

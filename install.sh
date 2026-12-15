@@ -83,6 +83,7 @@ fi
 mkdir -p .github/workflows
 cat > "$FILE" <<EOF
 # Quality gate: every check lives in the shared gate (https://github.com/stasshy/quality-gate).
+# This file only calls it and sets this repo's limits.
 name: Quality gate
 
 on:
@@ -106,7 +107,19 @@ jobs:
     uses: $GATE
     with:
       gate-ref: v1
+      # Per-repo settings (defaults shown). Uncomment and change the ones this repo needs;
+      # company policy (line length, naming, which rules block) is fixed in the gate.
+      # max-nesting: 4          # control depth: nested if/for/while blocks per function
+      # max-complexity: 10
+      # max-params: 5
+      # max-statements: 50
+      # max-file-lines: 500
+      # size-limits-block: false
+      # pr-size-warn: 400
+      # pr-size-block: 1000
+      # coverage-min: 80
 EOF
+[ "$ENFORCE" = true ] && printf '      enforce: true\n' >> "$FILE"
 [ "$CODEQL" = true ] || printf '      codeql: false\n' >> "$FILE"
 if [ "$AI" = true ]; then
   # shellcheck disable=SC2016  # ${{ }} is GitHub syntax and must stay literal
@@ -116,14 +129,7 @@ else
 fi
 echo "Created $FILE (PRs into '$BRANCH')"
 
-if [ "$ENFORCE" = true ]; then
-  if [ -f quality-gate.yml ] && grep -q '^enforce:' quality-gate.yml; then
-    sed -i.bak 's/^enforce:.*/enforce: true/' quality-gate.yml && rm -f quality-gate.yml.bak
-  else
-    printf 'enforce: true\n' >> quality-gate.yml
-  fi
-  echo "Created quality-gate.yml with enforce: true (Block findings fail the PR)"
-fi
+[ "$ENFORCE" = true ] && echo "enforce: true is set: Block findings fail the PR."
 
 
 # ---------------------------------------------------------------- the AI key

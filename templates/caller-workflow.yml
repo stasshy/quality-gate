@@ -1,5 +1,5 @@
-# Quality gate: all checks live in the shared gate repo (stasshy/quality-gate).
-# This file only calls it. Tune rules in quality-gate.yml at the repo root.
+# Quality gate: every check lives in the shared gate (https://github.com/stasshy/quality-gate).
+# This file only calls it and sets this repo's limits.
 name: Quality gate
 
 on:
@@ -23,5 +23,16 @@ jobs:
     uses: stasshy/quality-gate/.github/workflows/gate.yml@v1
     with:
       gate-ref: v1
+      # Per-repo settings (defaults shown). Uncomment and change the ones this repo needs;
+      # company policy (line length, naming, which rules block) is fixed in the gate.
+      # max-nesting: 4          # control depth: nested if/for/while blocks per function
+      # max-complexity: 10
+      # max-params: 5
+      # max-statements: 50
+      # max-file-lines: 500
+      # size-limits-block: false
+      # pr-size-warn: 400
+      # pr-size-block: 1000
+      # coverage-min: 80
     secrets:
       AI_API_KEY: ${{ secrets.GEMINI_KEY }}

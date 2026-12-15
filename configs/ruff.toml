@@ -1,0 +1,46 @@
+# Company ruff configuration (Python lint + format).
+#
+# Which rules exist is set here. The workflow adds the rest on the command line, where it takes
+# precedence over this file:
+#   company policy from gate.yml env:  --config "line-length=$LINE_LENGTH" (also indent, quotes)
+#   per-repo limits from the inputs:   --config "lint.pylint.max-nested-blocks=$MAX_NESTING" (etc.)
+# Which rules block is gate.yml's PY_BLOCK_RULES.
+
+extend-exclude = [".qg", "qg-build", "build", "dist", "third_party", "vendor"]
+
+[lint]
+# Only PLR1702 (nesting depth) is a preview rule; explicit-preview-rules keeps all other preview rules off.
+preview = true
+explicit-preview-rules = true
+select = [
+  "E", "W",        # pycodestyle
+  "F",             # pyflakes: undefined names, unused imports/variables
+  "B",             # bugbear: likely bugs
+  "N",             # pep8-naming
+  "D1",            # missing docstrings
+  "T20",           # print / pprint left in code
+  "ERA001",        # commented-out code
+  "TD003",         # TODO without an issue link
+  "PLR2004",       # magic numbers in comparisons
+  "C901",          # cyclomatic complexity        (limit: max-complexity input)
+  "PLR0913",       # too many parameters          (limit: max-params input)
+  "PLR0915",       # too many statements          (limit: max-statements input)
+  "PLR1702",       # nesting depth                (limit: max-nesting input)
+  "BLE001",        # broad `except Exception`
+  "E722",          # bare `except:`
+  "S",             # bandit security checks
+  "PLE",           # pylint errors
+]
+ignore = [
+  "E501",          # line length is the formatter's job
+  "D104", "D105", "D107",   # package __init__, magic methods, __init__ docstrings
+]
+
+[lint.per-file-ignores]
+"**/tests/**" = ["D1", "PLR2004", "S101", "T20"]
+"**/test_*.py" = ["D1", "PLR2004", "S101", "T20"]
+"**/*_test.py" = ["D1", "PLR2004", "S101", "T20"]
+"**/conftest.py" = ["D1", "S101"]
+
+[lint.pydocstyle]
+convention = "google"
