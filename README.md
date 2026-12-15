@@ -159,8 +159,7 @@ flowchart TD
 ```
 
 - Each tool runs **directly in a bash step**, or through a ready-made action from the GitHub Marketplace
-  where a good one exists (see [docs/design.md](docs/design.md#marketplace-actions-considered)). There is
-  no gate code between the tools and GitHub.
+  where a good one exists. There is no gate code between the tools and GitHub.
 - Each tool scans the **whole repository once**, and its output is used twice:
   - **reviewdog** turns it into review comments, keeping only findings on lines the PR changed;
   - the **technical-debt count** keeps every finding. Each push to main saves a report, and each PR's
@@ -170,8 +169,6 @@ flowchart TD
 - The last steps post one summary comment, which lists the blocking checks that fired in each area. They
   fail the job only when `enforce` is on; blocking groups never stop the other checks.
 - Formatting findings come as one-click **suggested fixes**.
-
-Why it is built this way, and what changed from the first version: [docs/design.md](docs/design.md).
 
 ## Company policy and per-repo settings
 
@@ -243,8 +240,6 @@ Python). It never runs on its own:
 - The AI never blocks on its findings. A project can replace the rules with
   `.github/quality-gate/ai-rules.md`.
 
-Cost per review, and other AI reviewers compared: see [docs/design.md](docs/design.md).
-
 ## Repository layout
 
 | Path | Contents |
@@ -256,7 +251,6 @@ Cost per review, and other AI reviewers compared: see [docs/design.md](docs/desi
 | `scripts/gate-lib.sh` | Shared bash helpers for the steps: `comment_on_pr` (reviewdog) and the debt counting and reports |
 | `node/` | Pinned ESLint/Prettier/tsc/jscpd/dependency-cruiser, `eslint.config.mjs`, `prettier.config.cjs`, `dependency-cruiser.cjs` |
 | `docs/code-quality.md` | The rules: what is checked, by which tool, block or warn |
-| `docs/design.md` | Why the gate is built this way |
 | `install.sh` | Creates the workflow file in a project (`--key`, `--no-codeql`, `--enforce`, `--no-ai`, `--branch`) |
 | `templates/caller-workflow.yml` | The workflow file projects add (the installer writes it) |
 | `tests/` | `run_local.py` runs the action's bash steps on a local checkout; `sample-pr.sh` makes a test PR; `shellcheck_actions.py` lints the actions' bash |
