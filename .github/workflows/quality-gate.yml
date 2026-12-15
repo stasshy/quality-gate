@@ -1,0 +1,60 @@
+# Quality gate: every check lives in the shared gate (https://github.com/stasshy/quality-gate).
+# This file only calls its two actions and sets this repo's limits.
+name: Quality gate
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled, review_requested]
+  push:                   # saves the whole repository's technical-debt report; PRs compare against it
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+  actions: read           # lets a PR read the debt report saved by the last push
+  statuses: write         # the quality-gate/ai-review status (AI review ran before merge)
+
+jobs:
+  # Static analysis: runs automatically on every PR update and every push to main.
+  checks:
+    name: quality-gate
+    # Not for AI requests (the ai-review label or a review request): those only start the AI job.
+    if: >-
+      github.event.action != 'review_requested' &&
+      !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && startsWith(github.event.label.name, 'ai-review'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    concurrency:
+      group: quality-gate-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: stasshy/quality-gate@v1
+        with:
+          ai-label: ai-review       # the label that asks for an AI review
+          # Per-repo settings (defaults shown). Uncomment and change the ones this repo needs;
+          # company policy (line length, naming, which rules block) is fixed in the gate.
+          # max-nesting: 4          # control depth: nested if/for/while blocks per function
+          # max-complexity: 10
+          # max-params: 5
+          # max-statements: 50
+          # max-file-lines: 500
+          # size-limits-block: false
+          # block-debt-increase: false  # true = a PR may not increase the whole repo's debt
+          # pr-size-warn: 400
+          # pr-size-block: 1000
+          # coverage-min: 80
+          # require-ai-review: true   # one AI review before merge (make quality-gate/ai-review a required check)
+
+  # AI review: only on request: add the label ai-review (it is removed afterwards; add it again to run again).
+  ai-review:
+    name: ai-review
+    if: >-
+      github.event.action == 'labeled' && github.event.label.name == 'ai-review'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: stasshy/quality-gate/ai-review@v1
+        with:
+          api-key: ${{ secrets.GEMINI_KEY }}
