@@ -1,35 +1,36 @@
 name: Code Quality Gate · AI review on request
 description: >-
-  Runs PR-Agent on a pull request when a bot account is requested as a reviewer, like requesting a
-  review from Copilot. Reviews the company's semantic rules and records that the review ran.
-author: stasshy
-branding:
-  icon: message-circle
-  color: purple
+  Runs PR-Agent on a pull request only when someone asks for it: by adding the label `ai-review`, or
+  (optional) by requesting the AI reviewer account as a reviewer, like Copilot.
 
-# Usage (in a job that runs on `pull_request: types: [review_requested]`):
+# Usage (in a job that runs on `pull_request: types: [labeled, review_requested]`):
 #   - uses: stasshy/quality-gate/ai-review@v1
 #     with:
 #       api-key: ${{ secrets.GEMINI_KEY }}
-#       reviewer: qg-ai-reviewer                       # the bot account to request
-#       bot-token: ${{ secrets.AI_REVIEWER_TOKEN }}    # optional: comments come from the bot
 #
-# The bot is a GitHub account (a "machine user") with write access to the repository, because GitHub only
-# lets you request reviews from people who can write. Requesting it starts this review; re-requesting it
-# (the ↻ button next to its name) runs it again. Nothing runs on ordinary commits.
+# Ways to ask for a review:
+#   - Label (default, nothing to set up): pick `ai-review` in the PR's Labels menu. After the review the
+#     label is removed again, so adding it again runs a new review.
+#   - Reviewer account (optional): GitHub only lists users with write access in the Reviewers menu, so this
+#     needs a second GitHub account. Set `reviewer:` to its login; requesting it runs the review and
+#     re-requesting (↻) runs it again. With `bot-token` the comments come from that account.
+# Nothing runs on ordinary commits.
 
 inputs:
   api-key:
     description: API key of the AI provider.
     required: true
+  label:
+    description: Label that asks for an AI review.
+    default: ai-review
   reviewer:
-    description: GitHub login of the bot account that is requested as reviewer.
-    default: qg-ai-reviewer
+    description: Optional GitHub login of an AI reviewer account; requesting it as reviewer runs the review.
+    default: ''
   bot-token:
     description: >-
-      Optional token of the bot account (fine-grained: Pull requests and Issues read/write, Contents read).
-      With it, the review comments come from the bot and its review shows in the Reviewers list, like
-      Copilot's. Without it, comments come from github-actions and the review request is removed afterwards.
+      Optional token of the reviewer account (fine-grained: Pull requests and Issues read/write, Contents
+      read). With it, the review comments come from that account and its review shows in the Reviewers
+      list, like Copilot's. Without it, comments come from github-actions.
     default: ''
   provider:
     description: gemini, anthropic or openai.
@@ -41,7 +42,7 @@ inputs:
     description: JSON list of models to try if the main one is unavailable.
     default: '[]'
   github-token:
-    description: Token for the label, the status and removing the review request.
+    description: Token for the labels, the status and removing the review request.
     default: ${{ github.token }}
 
 outputs:
@@ -52,20 +53,27 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Is the AI reviewer requested?
+    - name: Was an AI review asked for?
       id: requested
       shell: bash
       env:
         EVENT: ${{ github.event_name }}
         ACTION: ${{ github.event.action }}
+        ADDED_LABEL: ${{ github.event.label.name }}
         REQUESTED: ${{ github.event.requested_reviewer.login }}
+        LABEL: ${{ inputs.label }}
         REVIEWER: ${{ inputs.reviewer }}
         KEY: ${{ inputs.api-key }}
       run: |
-        if [ "$EVENT" != pull_request ] || [ "$ACTION" != review_requested ] || [ "$REQUESTED" != "$REVIEWER" ]; then
-          echo "Not a review request for $REVIEWER ($EVENT/$ACTION/$REQUESTED); nothing to do."
+        via=""
+        if [ "$EVENT" = pull_request ] && [ "$ACTION" = labeled ] && [ "$ADDED_LABEL" = "$LABEL" ]; then via=label
+        elif [ "$EVENT" = pull_request ] && [ "$ACTION" = review_requested ] && [ -n "$REVIEWER" ] && [ "$REQUESTED" = "$REVIEWER" ]; then via=reviewer
+        fi
+        if [ -z "$via" ]; then
+          echo "No AI review asked for ($EVENT/$ACTION, label '$ADDED_LABEL', reviewer '$REQUESTED'); nothing to do."
           echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
         fi
+        echo "via=$via" >> "$GITHUB_OUTPUT"
         if [ -z "$KEY" ]; then
           echo "::warning title=AI review::No API key was passed (secret missing?); AI review skipped."
           echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
@@ -98,8 +106,9 @@ runs:
         OPENAI.KEY: ${{ inputs.provider == 'openai' && inputs.api-key || '' }}
         pr_reviewer.extra_instructions: ${{ steps.rules.outputs.text }}
         pr_reviewer.num_max_findings: '8'
-        # PR-Agent handles the review_requested event itself: it runs its review on that action only.
-        github_action_config.pr_actions: '["review_requested"]'
+        # PR-Agent handles these pull_request actions itself and runs its review on them (the step above
+        # already checked that it is our label or our reviewer).
+        github_action_config.pr_actions: '["labeled", "review_requested"]'
         github_action_config.auto_review: 'true'
         github_action_config.auto_describe: 'false'
         github_action_config.auto_improve: 'false'
@@ -115,15 +124,21 @@ runs:
         PR: ${{ github.event.pull_request.number }}
         SHA: ${{ github.event.pull_request.head.sha }}
         REVIEWER: ${{ inputs.reviewer }}
+        LABEL: ${{ inputs.label }}
+        VIA: ${{ steps.requested.outputs.via }}
       run: |
-        # The label records that a review ran on this PR; the status lets branch protection require it.
+        # The label ai-reviewed records that a review ran on this PR; the status lets branch protection
+        # require it. Changes made with the workflow token do not start new workflow runs.
         gh api "repos/$REPO/labels" -f name=ai-reviewed -f color=0e8a16 \
             -f description="The AI review ran at least once on this PR" > /dev/null 2>&1 || true
         gh api "repos/$REPO/issues/$PR/labels" -f "labels[]=ai-reviewed" > /dev/null
         gh api "repos/$REPO/statuses/$SHA" -f state=success -f context=quality-gate/ai-review \
             -f description="AI review ran" > /dev/null
-        if [ -n "$BOT_TOKEN" ]; then
-          # Like Copilot: the bot submits a review, which answers the request and shows under Reviewers.
+        if [ "$VIA" = label ]; then
+          # Remove the request label, so adding it again asks for a new review.
+          gh api -X DELETE "repos/$REPO/issues/$PR/labels/$LABEL" > /dev/null || true
+        elif [ -n "$BOT_TOKEN" ]; then
+          # Like Copilot: the account submits a review, which answers the request and shows under Reviewers.
           GH_TOKEN="$BOT_TOKEN" gh api "repos/$REPO/pulls/$PR/reviews" -f event=COMMENT \
               -f body="AI review done (see the comments above). Re-request me to review again." > /dev/null
         else

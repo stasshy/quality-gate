@@ -3,9 +3,6 @@ description: >-
   Checks every pull request with standard tools under one company ruleset, comments on the changed lines,
   tracks the repository's technical debt, and blocks the merge only on Block findings.
 author: stasshy
-branding:
-  icon: check-circle
-  color: green
 
 # Usage (one step; see templates/caller-workflow.yml for the whole file):
 #   - uses: stasshy/quality-gate@v1
@@ -60,12 +57,15 @@ inputs:
     default: 'true'
   require-ai-review:
     description: >-
-      One AI review (request the AI reviewer on the PR) is required before merge: the gate keeps the
-      status check quality-gate/ai-review pending until one has run. Make that check required to enforce it.
+      One AI review (label ai-review, or the AI reviewer account) is required before merge: the gate keeps
+      the status check quality-gate/ai-review pending until one has run. Make that check required to enforce it.
     default: 'true'
+  ai-label:
+    description: Label that asks for an AI review (shown in the summary; created if missing).
+    default: ai-review
   ai-reviewer:
-    description: GitHub login of the AI reviewer account (shown in the summary).
-    default: qg-ai-reviewer
+    description: Optional login of an AI reviewer account (shown in the summary).
+    default: ''
   python-install-command:
     description: Command that installs the project's Python dependencies (for mypy and tests). Empty = auto.
     default: ''
@@ -178,6 +178,11 @@ runs:
     - uses: reviewdog/action-setup@v1.5.0
       with:
         reviewdog_version: v0.21.3
+    - uses: astral-sh/ruff-action@v4.1.0          # official ruff action; here it installs ruff on PATH
+      if: env.QG_PY == 'true'
+      with:
+        version: 0.16.9
+        args: --version
 
     - name: Install tools and project dependencies
       shell: bash
@@ -691,6 +696,7 @@ runs:
         BLOCK_DEBT: ${{ inputs.block-debt-increase }}
         REQUIRE_AI: ${{ inputs.require-ai-review }}
         AI_REVIEWER: ${{ inputs.ai-reviewer }}
+        AI_LABEL: ${{ inputs.ai-label }}
         GH_TOKEN: ${{ inputs.github-token }}
         REPO: ${{ github.repository }}
         PR: ${{ github.event.pull_request.number }}
@@ -721,18 +727,24 @@ runs:
         blocked=$(cut -f1 "$QG_TMP/blocked.tsv" | sort -u | grep -c . || true)
 
         # AI review: on request; when required, it must have run once on this PR (label ai-reviewed).
-        ai_line="🤖 AI review: request **$AI_REVIEWER** as a reviewer on this PR to run it (re-request to run it again)."
+        ask="add the label \`$AI_LABEL\`"
+        [ -n "$AI_REVIEWER" ] && ask="$ask or request **$AI_REVIEWER** as a reviewer"
+        # Make sure the request label exists, so it can be picked in the Labels menu.
+        gh api "repos/$REPO/labels" -f name="$AI_LABEL" -f color=5319e7 \
+            -f description="Ask for an AI review of this PR" > /dev/null 2>&1 || true
+        ai_line="🤖 AI review: $ask to run it (again later, to review new commits)."
         if [ "$REQUIRE_AI" = true ]; then
           who=$(gh api "repos/$REPO/issues/$PR/events" --paginate \
                   --jq '.[] | select(.event == "labeled" and .label.name == "ai-reviewed") | .actor.login' 2>/dev/null | tail -1 || true)
           perm=none
           [ -n "$who" ] && perm=$(gh api "repos/$REPO/collaborators/$who/permission" --jq .permission 2>/dev/null || echo none)
           if jq -e 'index("ai-reviewed")' <<< "$LABELS" > /dev/null && \
-             { [ "$who" = "github-actions[bot]" ] || [ "$who" = "$AI_REVIEWER" ] || [[ " $OVERRIDE_PERMISSIONS " == *" $perm "* ]]; }; then
+             { [ "$who" = "github-actions[bot]" ] || { [ -n "$AI_REVIEWER" ] && [ "$who" = "$AI_REVIEWER" ]; } || \
+               [[ " $OVERRIDE_PERMISSIONS " == *" $perm "* ]]; }; then
             state=success; desc="AI review ran"; ai_line="🤖 AI review: ✅ ran on this PR."
           elif [ "$ENFORCE" = true ]; then
-            state=pending; desc="Request $AI_REVIEWER as a reviewer (required before merge)"
-            ai_line="🤖 AI review: ⏳ not run yet. Request **$AI_REVIEWER** as a reviewer once before merge (required)."
+            state=pending; desc="Add the label $AI_LABEL to run the AI review (required before merge)"
+            ai_line="🤖 AI review: ⏳ not run yet: $ask once before merge (required)."
           else
             state=success; desc="Not run yet (required once enforce is on)"
           fi

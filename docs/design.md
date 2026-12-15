@@ -37,7 +37,7 @@ AI review that followed a third, and the action packaging that followed a fourth
 | About 15 Python modules (`tools/quality_gate/`) ran the tools, converted their output, filtered changed lines, classified findings and posted comments | No gate code. Each tool runs in a bash step or a Marketplace action; **reviewdog** posts the findings on changed lines |
 | A rule catalog (`quality-gate.yml`) from which Python generated each tool's config | Each tool's own config file (`configs/ruff.toml`, `node/eslint.config.mjs`, `configs/clang-tidy.yaml`, …) plus environment variables |
 | Per-repo overrides of any rule in the project's `quality-gate.yml` | **Two levels:** company policy fixed in `configs/policy.env`; per-repo limits as action **inputs** (`max-nesting`, `max-complexity`, …) |
-| A reusable workflow called at job level | Two actions with Marketplace metadata, used as steps (`uses: stasshy/quality-gate@v1`, `.../ai-review@v1`) |
+| A reusable workflow called at job level | Two actions, used as steps (`uses: stasshy/quality-gate@v1`, `.../ai-review@v1`); not published on the Marketplace |
 | Warn/Block decided per finding by `classify.py` | Each check runs as a *block* group and a *warn* group. The block group's step fails on findings; `enforce` decides whether that fails the PR |
 | Custom detection of changed languages, compile databases, SARIF conversion | Marketplace actions: `dorny/paths-filter`, `actions/dependency-review-action`, `pypa/gh-action-pip-audit`, `github/codeql-action`, `marocchino/sticky-pull-request-comment`, `reviewdog/action-setup` |
 | Comments in one house format (Why / Fix / Read more) | Each tool's own message and rule link; formatting as one-click suggested fixes; one summary comment per PR |
@@ -65,23 +65,23 @@ only changed lines, shadow mode, the override labels, the AI review with PR-Agen
 ## Packaging and AI on request (review points 6 and 7)
 
 - **Two actions, one repository.** `action.yml` at the root is the static gate (`uses:
-  stasshy/quality-gate@v1`), with Marketplace metadata (name, description, branding).
-  `ai-review/action.yml` is the AI review (`uses: stasshy/quality-gate/ai-review@v1`). Static analysis
+  stasshy/quality-gate@v1`). `ai-review/action.yml` is the AI review (`uses: stasshy/quality-gate/ai-review@v1`). Static analysis
   runs on every PR update and push. The AI review only runs on request. The reusable workflow
   (`gate.yml`) is gone.
 - **The ruleset is the product.** Company policy is one file, [`configs/policy.env`](../configs/policy.env)
   (style, which rules block, licences, who may override), plus each tool's config. Running the tools is a
   sequence of short, standard bash steps. Because an action's own files are available to it, the gate
   no longer checks out its own repository.
-- **Requested like Copilot.** GitHub sends a `review_requested` event when someone is requested as a
-  reviewer. PR-Agent's GitHub Action already treats `review_requested` as a trigger: it is in its default
-  `pr_actions` list, and on it PR-Agent runs its automatic review. The project's workflow runs the AI job
-  only when the requested reviewer is the AI reviewer account. GitHub only allows requesting people with
-  write access, so that account (a "machine user") is invited as a collaborator. Re-requesting it (↻)
-  runs the review again.
-- **Looks like Copilot.** With that account's token (`AI_REVIEWER_TOKEN`), PR-Agent posts as the account,
-  and the account submits a review. That answers the request and shows under Reviewers. Without the
-  token, comments come from github-actions and the request is removed afterwards.
+- **Asked for with a label, by default.** Adding the label `ai-review` sends a `labeled` event; the
+  project's workflow runs the AI job only for that label, and the action removes the label afterwards so
+  adding it again asks for a new review. This needs no extra account.
+- **Requested like Copilot (optional).** GitHub sends a `review_requested` event when someone is requested
+  as a reviewer. PR-Agent's GitHub Action already treats `review_requested` as a trigger: it is in its
+  default `pr_actions` list, and on it PR-Agent runs its automatic review. But the request API and the
+  Reviewers menu accept only users and teams: Copilot is a built-in exception, and neither GitHub Apps
+  nor workflows can be picked there. So this mode needs a second GitHub account (a "machine user") with
+  write access; teams exist only in organisations. With that account's token, PR-Agent posts as the
+  account and the account submits a review, so it shows under Reviewers like Copilot.
 - **Once before merge.** The AI action adds the label `ai-reviewed` and sets the status
   `quality-gate/ai-review`. On every later push, the static action sets that status again from the
   label. The label counts only when the bot, the AI reviewer account or a maintainer added it.
@@ -92,6 +92,51 @@ only changed lines, shadow mode, the override labels, the AI review with PR-Agen
 - **Trade-off.** An action's steps run in one job, so the languages are checked one after another
   instead of in parallel jobs. A run takes about as long overall (no per-job setup), and the repository
   is checked out once.
+
+## Marketplace actions considered
+
+The reviewer prefers a ready-made action over a bash call when a good one exists. Each was checked against
+what the gate needs from a tool: the company config, comments on changed lines only, the raw output for
+the debt count, and not stopping the other checks when it finds something.
+
+| Need | Action | Used? | Why |
+| --- | --- | --- | --- |
+| Python, Node | `actions/setup-python`, `actions/setup-node` | yes | official |
+| reviewdog | `reviewdog/action-setup` | yes | installs the pinned reviewdog |
+| ruff | `astral-sh/ruff-action` (official, verified creator) | yes, to install ruff | the gate then runs ruff with its config and keeps the output for comments and debt |
+| CodeQL | `github/codeql-action` | yes | official |
+| Dependency vulnerabilities and licences | `actions/dependency-review-action` | yes | official; `warn-only` so the gate decides |
+| Summary comment | `marocchino/sticky-pull-request-comment` | yes | one comment, updated on every run |
+| Debt reports between runs | `actions/upload-artifact` | yes | official |
+| pip-audit | `pypa/gh-action-pip-audit` (official) | no, bash | it can only continue on findings through inputs it marks as internal and returns results as base64 text; `pip-audit` in bash gives a clean exit code |
+| ESLint | `reviewdog/action-eslint` | no | runs the project's own ESLint, not the company config and plugins; the output is not kept for the debt count |
+| mypy, tsc | `tsuyoshicho/action-mypy`, `EPMatt/reviewdog-action-tsc` | no | community actions that post directly; the output is not kept for the debt count |
+| clang-tidy, clang-format | `cpp-linter/cpp-linter-action` | no | reports only pass/fail, so blocking checks and debt cannot be separated |
+| Secrets | `gitleaks/gitleaks-action` (official) | no | needs a paid licence for organisation repositories and posts its own comments; the official gitleaks binary is used instead |
+| Semgrep | official setup is the `semgrep/semgrep` container image | no | a container job cannot run inside a composite action; `pip install semgrep` instead |
+| Duplication (jscpd) | none suitable | — | jscpd from npm |
+
+## Platforms and AI reviewers compared
+
+**Instead of our own tool set (the "SonarQube" question):**
+
+| Option | What it is | Fit |
+| --- | --- | --- |
+| CodeQL / GitHub Code Security | security analysis (SAST) only, $30 per committer per month on private repos | Not a replacement: no style, naming, size or debt rules. The gate already uses it for security |
+| GitHub Code Quality | GitHub's newer quality product built on CodeQL plus Copilot (paid, GA July 2026) | Young; worth re-checking later |
+| SonarQube (Cloud or Developer Edition) | rules, quality gate, debt, coverage, PR decoration, C/C++ included | Strongest fit for rules + debt + PR gate |
+| Qodana (JetBrains) | IntelliJ inspections in CI, quality gate, baseline; from about $5–6 per developer per month | Cheap per developer; TypeScript only in paid tiers; free C/C++ limited |
+| Codacy, DeepSource, Qlty | hosted quality platforms, per-user pricing (about $24 per user) | Simpler than SonarQube, shallower rules or weaker gates |
+
+**Instead of PR-Agent:**
+
+| Option | Cost model | Fit |
+| --- | --- | --- |
+| PR-Agent (this gate) | open source; you pay the model's tokens (a few cents per review) | own key, any model, runs in your Actions, on request |
+| Claude Code Action (`anthropics/claude-code-action`, official) | open-source action; you pay Claude tokens | more agentic (reads the repository, follows a review prompt or CLAUDE.md); can be started on a label or comment the same way; higher token cost per review |
+| Gemini Code Assist on GitHub | free consumer GitHub App by Google | no key and no workflow; reviews new PRs and on `/gemini review`; adds itself as reviewer; rules in `.gemini/styleguide.md`; runs outside the gate and the code goes to Google under consumer terms |
+| GitHub Copilot code review | Copilot seats plus AI credits per review | native "pick as reviewer" experience; per-seat cost |
+| CodeRabbit, Qodo Merge (hosted PR-Agent), Greptile, Graphite | per-user or per-review subscriptions | polished, but recurring cost |
 
 ## Cost comparison (December 2026)
 

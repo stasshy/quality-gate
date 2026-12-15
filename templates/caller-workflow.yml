@@ -20,7 +20,10 @@ jobs:
   # Static analysis: runs automatically on every PR update and every push to main.
   checks:
     name: quality-gate
-    if: github.event.action != 'review_requested'
+    # Not for AI requests (the ai-review label or a review request): those only start the AI job.
+    if: >-
+      github.event.action != 'review_requested' &&
+      !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && startsWith(github.event.label.name, 'ai-review'))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     concurrency:
@@ -29,7 +32,7 @@ jobs:
     steps:
       - uses: stasshy/quality-gate@v1
         with:
-          ai-reviewer: qg-ai-reviewer
+          ai-label: ai-review       # the label that asks for an AI review
           # Per-repo settings (defaults shown). Uncomment and change the ones this repo needs;
           # company policy (line length, naming, which rules block) is fixed in the gate.
           # max-nesting: 4          # control depth: nested if/for/while blocks per function
@@ -44,15 +47,14 @@ jobs:
           # coverage-min: 80
           # require-ai-review: true   # one AI review before merge (make quality-gate/ai-review a required check)
 
-  # AI review: only on request, when qg-ai-reviewer is requested as a reviewer (re-request to run it again).
+  # AI review: only on request: add the label ai-review (it is removed afterwards; add it again to run again).
   ai-review:
     name: ai-review
-    if: github.event.action == 'review_requested' && github.event.requested_reviewer.login == 'qg-ai-reviewer'
+    if: >-
+      github.event.action == 'labeled' && github.event.label.name == 'ai-review'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: stasshy/quality-gate/ai-review@v1
         with:
-          reviewer: qg-ai-reviewer
           api-key: ${{ secrets.GEMINI_KEY }}
-          bot-token: ${{ secrets.AI_REVIEWER_TOKEN }}   # optional: comments come from qg-ai-reviewer

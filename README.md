@@ -11,7 +11,7 @@ It is packaged as **two GitHub Actions** in this repository:
 | Action | Runs | What it does |
 | --- | --- | --- |
 | `stasshy/quality-gate@v1` | automatically, on every PR update and push to main | static analysis under the company ruleset, PR comments, technical debt |
-| `stasshy/quality-gate/ai-review@v1` | on request: when the AI reviewer account is **requested as a reviewer**, like Copilot | PR-Agent review of the semantic rules |
+| `stasshy/quality-gate/ai-review@v1` | on request: when someone adds the label **`ai-review`** (optional: requests an AI reviewer account, like Copilot) | PR-Agent review of the semantic rules |
 
 ```yaml
 steps:
@@ -20,7 +20,9 @@ steps:
       max-nesting: 5          # this repo's limits; company policy is fixed in the gate
 ```
 
-The installer writes the whole workflow file (both jobs) for you.
+`uses:` tells GitHub to download this repository at the tag `v1` and run the action defined in its
+`action.yml`, inside the project's own job; `with:` passes the inputs. The gate is not published on the
+GitHub Marketplace and does not need to be. The installer writes the whole workflow file for you.
 
 ## Use it in a project
 
@@ -30,10 +32,6 @@ The gate runs on GitHub, so nothing else is installed on your computer.
 1. **Get a Gemini API key** (for the AI review; free tier available):
    open <https://aistudio.google.com/apikey>, sign in with a Google account, click **Create API key**
    and copy it (it starts with `AIza`). Skip this if you don't want the AI review (`--no-ai`).
-
-   **And an AI reviewer account** (for the AI review): a second GitHub account, for example
-   `qg-ai-reviewer`, that you will request as a reviewer, like Copilot. GitHub only lets you request
-   reviews from people with write access, so you invite it to the repository in step 4.
 
 2. **Work in a git clone of the project**, on a new branch. A folder from GitHub's *Download ZIP* is not a
    git repository and will not work:
@@ -67,10 +65,6 @@ The gate runs on GitHub, so nothing else is installed on your computer.
 4. **On GitHub, once** (the installer prints the links):
    - **Settings → Secrets and variables → Actions → New repository secret**: name `GEMINI_KEY`, value your
      Gemini key. Not needed if the installer stored it.
-   - **Settings → Collaborators → Add people**: invite the AI reviewer account with *Write* access, then
-     accept the invitation while signed in as that account. Optional: create a fine-grained token **of that
-     account** (Pull requests and Issues *Read and write*, Contents *Read*) and add it as the secret
-     `AI_REVIEWER_TOKEN`. Then the AI's comments and review come from that account, like Copilot's.
    - **Settings → Actions → General → Workflow permissions → Read and write permissions → Save**, so the
      gate can comment on PRs.
 
@@ -91,8 +85,8 @@ The gate runs on GitHub, so nothing else is installed on your computer.
 | `--key` / `--key AIza...` | Store the Gemini key as `GEMINI_KEY` (needs the GitHub CLI; asks if no value is given) |
 | `--no-codeql` | No CodeQL scan (for private repositories without GitHub Advanced Security) |
 | `--enforce` | Block findings fail the PR right away (default: shadow mode, report only) |
-| `--no-ai` | No AI review, no key or reviewer account needed |
-| `--ai-reviewer NAME` | GitHub login of the AI reviewer account (default `qg-ai-reviewer`) |
+| `--no-ai` | No AI review, no key needed |
+| `--ai-reviewer NAME` | Optional: also run the AI review when the GitHub account NAME is requested as a reviewer (see AI review) |
 | `--branch NAME` | PRs into another branch than the default one |
 
 No script? Copy [`templates/caller-workflow.yml`](templates/caller-workflow.yml) to
@@ -147,7 +141,7 @@ flowchart TD
     D --> X["Hygiene<br/>gitleaks, Semgrep, jscpd,<br/>PR size, new deps, binaries, tests"]
     D --> DEP["Dependencies<br/>dependency-review, pip-audit, npm audit"]
     D --> CQL["CodeQL"]
-    REQ["AI reviewer requested<br/>(Reviewers menu)"] -.-> AI["ai-review action: PR-Agent<br/>on request, comments only"]
+    REQ["label ai-review added<br/>(or AI reviewer requested)"] -.-> AI["ai-review action: PR-Agent<br/>on request, comments only"]
     PY --> R["reviewdog<br/>comments on changed lines"]
     TS --> R
     CPP --> R
@@ -163,8 +157,9 @@ flowchart TD
     DEP --> DEC
 ```
 
-- Each tool runs **directly in a bash step**, or through a **Marketplace action** where one exists. There
-  is no gate code between the tools and GitHub.
+- Each tool runs **directly in a bash step**, or through a ready-made action from the GitHub Marketplace
+  where a good one exists (see [docs/design.md](docs/design.md#marketplace-actions-considered)). There is
+  no gate code between the tools and GitHub.
 - Each tool scans the **whole repository once**, and its output is used twice:
   - **reviewdog** turns it into review comments, keeping only findings on lines the PR changed;
   - the **technical-debt count** keeps every finding. Each push to main saves a report, and each PR's
@@ -228,12 +223,15 @@ The `ai-review` action runs PR-Agent on the semantic rules in [`configs/ai-rules
 (meaningful names, single responsibility, wrong layer, docstring accuracy, duplicated helpers, Zen of
 Python). It never runs on its own:
 
-- **Request it like Copilot:** in the PR's **Reviewers** menu, pick the AI reviewer account
-  (`qg-ai-reviewer`). The review is posted a minute or two later. To run it again after more commits,
-  click ↻ next to its name (re-request review).
-- With the optional `AI_REVIEWER_TOKEN`, the comments and the review come from that account and it shows
-  as "reviewed" in the Reviewers list. Without it, comments come from github-actions and the request is
-  cleared afterwards.
+- **Ask for it with a label:** in the PR's **Labels** menu, pick `ai-review` (the gate creates the label).
+  The review is posted a minute or two later and the label is removed again. To review new commits, add
+  it again.
+- **Optional, like Copilot:** GitHub's Reviewers menu only lists people (user accounts with write
+  access), so picking the AI there needs a second GitHub account, for example `qg-ai-reviewer`. Run the
+  installer with `--ai-reviewer qg-ai-reviewer`, invite that account as a collaborator with *Write*
+  access, and accept the invitation as that account. Then requesting it runs the review, and ↻
+  (re-request) runs it again. With a token of that account as the secret `AI_REVIEWER_TOKEN`, the comments
+  and the review come from it.
 - **Once before merge:** with `require-ai-review` (default on), a review labels the PR `ai-reviewed` and
   turns the status check **quality-gate/ai-review** green. It stays green for later commits. While
   `enforce` is on and no review has run, the check is pending; make it required in Settings → Branches to
@@ -241,7 +239,7 @@ Python). It never runs on its own:
 - The AI never blocks on its findings. A project can replace the rules with
   `.github/quality-gate/ai-rules.md`.
 
-Cost per review: see [docs/design.md](docs/design.md#cost-comparison-december-2026).
+Cost per review, and other AI reviewers compared: see [docs/design.md](docs/design.md).
 
 ## Repository layout
 

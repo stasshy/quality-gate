@@ -50,7 +50,8 @@ comments with their defaults.
 | `codeql` | `true` | CodeQL (private repos need GitHub Advanced Security) |
 | `python-install-command` | auto | How to install the project's Python dependencies |
 | `require-ai-review` | `true` | One AI review before merge (status `quality-gate/ai-review`) |
-| `ai-reviewer` | `qg-ai-reviewer` | Login of the AI reviewer account (shown in the summary) |
+| `ai-label` | `ai-review` | Label that asks for an AI review |
+| `ai-reviewer` | empty | Optional login of an AI reviewer account (shown in the summary) |
 | `ai-model`, `ai-provider`, `ai-fallback-models` | Gemini 3.8 Flash | AI model |
 
 Architecture rules belong to the project and use each tool's own config file:
@@ -127,14 +128,15 @@ The separate `stasshy/quality-gate/ai-review@v1` action runs PR-Agent on the sem
 [`configs/ai-rules.md`](../configs/ai-rules.md): meaningful names, single responsibility, wrong layer,
 docstring accuracy, duplicated helpers and the Zen of Python.
 
-- **On request only, like Copilot.** Request the AI reviewer account (for example `qg-ai-reviewer`) in
-  the PR's Reviewers menu; re-request it to run again. It does not run on commits.
+- **On request only.** Add the label `ai-review` to the PR (it is removed after the review; add it again
+  for new commits). Optionally, with an AI reviewer account, request it in the Reviewers menu like
+  Copilot. It does not run on commits.
 - **Once before merge.** With `require-ai-review` (default on), a review labels the PR `ai-reviewed` and
   turns the status check `quality-gate/ai-review` green; it stays green for later commits. While
   `enforce` is on and no review has run, the check is pending; make it a required check to block the merge.
 - It comments, and never blocks on its findings. A project can replace the rules with
   `.github/quality-gate/ai-rules.md`. The AI action's inputs: `api-key`, `reviewer`, `bot-token`,
-  `provider`, `model`, `fallback-models`.
+  `label`, `provider`, `model`, `fallback-models`.
 
 ## Disagreeing with a finding
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Add the quality gate to a repository: writes .github/workflows/quality-gate.yml, which uses the gate's
-# two actions (static checks on every PR; AI review when the AI reviewer account is requested), and, if
-# you give it, stores your Google Gemini API key as the repository secret GEMINI_KEY.
+# two actions (static checks on every PR; AI review when someone asks for it), and, if you give it,
+# stores your Google Gemini API key as the repository secret GEMINI_KEY.
 #
 # Usage, from inside the project folder (no download needed, the workflow is inside this file):
 #   bash install.sh --key           asks for the Gemini API key (hidden) and stores it as GEMINI_KEY
@@ -9,7 +9,8 @@
 #   bash install.sh                 only the workflow file; add the key on GitHub yourself later
 #   bash install.sh --enforce       Block findings fail the PR check (default: shadow mode, report only)
 #   bash install.sh --no-ai         no AI review, no key needed
-#   bash install.sh --ai-reviewer NAME   GitHub login of the AI reviewer account (default: qg-ai-reviewer)
+#   bash install.sh --ai-reviewer NAME   optional: also run the AI review when the account NAME is
+#                                   requested as a reviewer (like Copilot; needs a second GitHub account)
 #   bash install.sh --no-codeql     no CodeQL (needed for private repos without GitHub Advanced Security;
 #                                   chosen automatically when the GitHub CLI says the repo is private)
 #   bash install.sh --branch dev    PRs into `dev` instead of the default branch
@@ -24,15 +25,15 @@
 # Without it the script does not ask for the key; it prints the link where you paste it yourself.
 # The key is never written to a file.
 #
-# The AI reviewer: a second GitHub account (e.g. qg-ai-reviewer) with write access to the repository.
-# Requesting it as a reviewer on a PR runs the AI review. Optional secret AI_REVIEWER_TOKEN (a token of
-# that account) makes the comments come from it, like Copilot's.
+# Asking for the AI review: add the label `ai-review` to the PR (the gate creates the label). Optional:
+# with --ai-reviewer, requesting that GitHub account as a reviewer also runs it; the optional secret
+# AI_REVIEWER_TOKEN (a token of that account) makes the comments come from it, like Copilot's.
 #
 # Run it inside a git clone (git clone https://github.com/OWNER/REPO.git), not a "Download ZIP" folder.
 set -euo pipefail
 
 GATE="stasshy/quality-gate"
-REVIEWER="qg-ai-reviewer"
+REVIEWER=""
 FILE=".github/workflows/quality-gate.yml"
 KEY_URL="https://aistudio.google.com/apikey"
 ENFORCE=false
@@ -112,7 +113,10 @@ jobs:
   # Static analysis: runs automatically on every PR update and every push to $BRANCH.
   checks:
     name: quality-gate
-    if: github.event.action != 'review_requested'
+    # Not for AI requests (the ai-review label or a review request): those only start the AI job.
+    if: >-
+      github.event.action != 'review_requested' &&
+      !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && startsWith(github.event.label.name, 'ai-review'))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     concurrency:
@@ -121,7 +125,7 @@ jobs:
     steps:
       - uses: $GATE@v1
         with:
-          ai-reviewer: $REVIEWER
+          ai-label: ai-review       # the label that asks for an AI review
           # Per-repo settings (defaults shown). Uncomment and change the ones this repo needs;
           # company policy (line length, naming, which rules block) is fixed in the gate.
           # max-nesting: 4          # control depth: nested if/for/while blocks per function
@@ -139,25 +143,40 @@ EOF
 [ "$ENFORCE" = true ] && printf '          enforce: true\n' >> "$FILE"
 [ "$CODEQL" = true ] || printf '          codeql: false\n' >> "$FILE"
 if [ "$AI" = true ]; then
+  [ -n "$REVIEWER" ] && printf '          ai-reviewer: %s\n' "$REVIEWER" >> "$FILE"
+  if [ -n "$REVIEWER" ]; then
+    when="(github.event.action == 'labeled' && github.event.label.name == 'ai-review') ||
+      (github.event.action == 'review_requested' && github.event.requested_reviewer.login == '$REVIEWER')"
+    how="add the label ai-review, or request $REVIEWER as a reviewer (re-request to run again)"
+  else
+    when="github.event.action == 'labeled' && github.event.label.name == 'ai-review'"
+    how="add the label ai-review (it is removed afterwards; add it again to run again)"
+  fi
   cat >> "$FILE" <<EOF
 
-  # AI review: only on request, when $REVIEWER is requested as a reviewer (re-request to run it again).
+  # AI review: only on request: $how.
   ai-review:
     name: ai-review
-    if: github.event.action == 'review_requested' && github.event.requested_reviewer.login == '$REVIEWER'
+    if: >-
+      $when
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: $GATE/ai-review@v1
         with:
-          reviewer: $REVIEWER
           api-key: \${{ secrets.GEMINI_KEY }}
+EOF
+  if [ -n "$REVIEWER" ]; then
+    cat >> "$FILE" <<EOF
+          reviewer: $REVIEWER
           bot-token: \${{ secrets.AI_REVIEWER_TOKEN }}   # optional: comments come from $REVIEWER
 EOF
+  fi
 else
   printf '          require-ai-review: false\n' >> "$FILE"
 fi
 echo "Created $FILE (PRs into '$BRANCH')"
+[ "$AI" = true ] && echo "AI review on request: add the label ai-review to a PR${REVIEWER:+, or request $REVIEWER as a reviewer}."
 
 [ "$ENFORCE" = true ] && echo "enforce: true is set: Block findings fail the PR."
 
@@ -199,8 +218,8 @@ if [ "$AI" = true ] && [ "$key_stored" = false ]; then
   echo "    Name: GEMINI_KEY   Secret: your Gemini API key (get one at $KEY_URL)"
   echo "    $settings/secrets/actions/new"
 fi
-if [ "$AI" = true ]; then
-  echo "  - AI reviewer: a GitHub account named $REVIEWER (or pass --ai-reviewer NAME) with write access:"
+if [ "$AI" = true ] && [ -n "$REVIEWER" ]; then
+  echo "  - AI reviewer account $REVIEWER needs write access to be requested as a reviewer:"
   echo "    $settings/access  (invite it as a collaborator, then accept the invite from that account)"
   echo "    Optional: a token of that account as the secret AI_REVIEWER_TOKEN, so its comments come from it."
 fi
