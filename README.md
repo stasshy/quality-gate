@@ -31,7 +31,7 @@ The gate runs on GitHub, so nothing else is installed on your computer.
 
 1. **Get a Gemini API key** (for the AI review; free tier available):
    open <https://aistudio.google.com/apikey>, sign in with a Google account, click **Create API key**
-   and copy it (it starts with `AIza`). Skip this if you don't want the AI review (`--no-ai`).
+   and copy it (new keys start with `AQ.`, older ones with `AIza`). Skip this if you don't want the AI review (`--no-ai`).
 
 2. **Work in a git clone of the project**, on a new branch. A folder from GitHub's *Download ZIP* is not a
    git repository and will not work:
@@ -82,7 +82,7 @@ The gate runs on GitHub, so nothing else is installed on your computer.
 
 | Option | Effect |
 | --- | --- |
-| `--key` / `--key AIza...` | Store the Gemini key as `GEMINI_KEY` (needs the GitHub CLI; asks if no value is given) |
+| `--key` / `--key AQ....` | Store the Gemini key as `GEMINI_KEY` (needs the GitHub CLI; asks if no value is given) |
 | `--no-codeql` | No CodeQL scan (for private repositories without GitHub Advanced Security) |
 | `--enforce` | Block findings fail the PR right away (default: shadow mode, report only) |
 | `--no-ai` | No AI review, no key needed |

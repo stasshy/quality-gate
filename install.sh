@@ -5,7 +5,7 @@
 #
 # Usage, from inside the project folder (no download needed, the workflow is inside this file):
 #   bash install.sh --key           asks for the Gemini API key (hidden) and stores it as GEMINI_KEY
-#   bash install.sh --key AIza...   same, key given on the command line (it stays in your shell history)
+#   bash install.sh --key AQ....    same, key given on the command line (it stays in your shell history)
 #   bash install.sh                 only the workflow file; add the key on GitHub yourself later
 #   bash install.sh --enforce       Block findings fail the PR check (default: shadow mode, report only)
 #   bash install.sh --no-ai         no AI review, no key needed
@@ -18,7 +18,7 @@
 # Getting a Gemini API key (free tier available):
 #   1. Open https://aistudio.google.com/apikey and sign in with a Google account.
 #   2. Click "Create API key" (choose or create a Google Cloud project if asked).
-#   3. Copy the key (it starts with "AIza"). The free tier allows a few requests per minute;
+#   3. Copy the key (new keys start with "AQ.", older ones with "AIza"). The free tier has daily limits;
 #      add billing in Google AI Studio if AI reviews often hit the limit.
 #
 # Storing the key needs the GitHub CLI (https://cli.github.com), logged in with `gh auth login`.
@@ -198,8 +198,8 @@ elif [ "$AI" = true ] && [ "$WANT_KEY" = true ]; then
   fi
   if [ -z "$KEY" ]; then
     echo "No key given; skipping the secret."
-  elif ! printf '%s' "$KEY" | grep -Eq '^[A-Za-z0-9_-]{20,}$'; then
-    echo "That does not look like an API key (expected letters, digits, - or _). Skipping the secret." >&2
+  elif ! printf '%s' "$KEY" | grep -Eq '^[A-Za-z0-9._-]{20,}$'; then
+    echo "That does not look like an API key (expected letters, digits, ., - or _). Skipping the secret." >&2
   else
     if printf '%s' "$KEY" | gh secret set GEMINI_KEY --repo "$slug" >/dev/null; then
       echo "Stored the key as the repository secret GEMINI_KEY in $slug"
