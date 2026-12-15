@@ -237,6 +237,9 @@ Python). It never runs on its own:
   turns the status check **quality-gate/ai-review** green. It stays green for later commits. While
   `enforce` is on and no review has run, the check is pending; make it required in Settings → Branches to
   block the merge.
+- If the AI provider is busy, the action tries fallback models (for Gemini: `gemini-3.7-flash`, then
+  `gemini-3.5-flash`) and retries once after a minute. If it still gets no answer, the job shows a warning,
+  the `ai-review` label stays, and you can remove and add it again later.
 - The AI never blocks on its findings. A project can replace the rules with
   `.github/quality-gate/ai-rules.md`.
 

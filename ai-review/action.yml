@@ -39,7 +39,9 @@ inputs:
     description: Model name in PR-Agent/LiteLLM format.
     default: gemini/gemini-3.8-flash
   fallback-models:
-    description: JSON list of models to try if the main one is unavailable.
+    description: >-
+      JSON list of models to try if the main one is busy. Empty ('[]') = for Gemini, gemini-3.7-flash and
+      then gemini-3.5-flash; for other providers, none.
     default: '[]'
   github-token:
     description: Token for the labels, the status and removing the review request.
@@ -101,7 +103,34 @@ runs:
       env:
         GITHUB_TOKEN: ${{ inputs.bot-token != '' && inputs.bot-token || inputs.github-token }}
         config.model: ${{ inputs.model }}
-        config.fallback_models: ${{ inputs.fallback-models }}
+        config.fallback_models: ${{ inputs.fallback-models != '[]' && inputs.fallback-models || (inputs.provider == 'gemini' && '["gemini/gemini-3.7-flash", "gemini/gemini-3.5-flash"]' || '[]') }}
+        config.custom_model_max_tokens: '200000'
+        GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ inputs.provider == 'gemini' && inputs.api-key || '' }}
+        ANTHROPIC.KEY: ${{ inputs.provider == 'anthropic' && inputs.api-key || '' }}
+        OPENAI.KEY: ${{ inputs.provider == 'openai' && inputs.api-key || '' }}
+        pr_reviewer.extra_instructions: ${{ steps.rules.outputs.text }}
+        pr_reviewer.num_max_findings: '8'
+        # PR-Agent handles these pull_request actions itself and runs its review on them (the step above
+        # already checked that it is our label or our reviewer).
+        github_action_config.pr_actions: '["labeled", "review_requested"]'
+        github_action_config.auto_review: 'true'
+        github_action_config.auto_describe: 'false'
+        github_action_config.auto_improve: 'false'
+
+    - name: Wait a minute before trying again (the AI provider was busy)
+      if: steps.requested.outputs.run == 'true' && steps.pragent.outcome == 'failure'
+      shell: bash
+      run: sleep 60
+
+    - name: PR-Agent review (second try, after a minute)
+      id: pragent_retry
+      if: steps.requested.outputs.run == 'true' && steps.pragent.outcome == 'failure'
+      continue-on-error: true   # a busy AI provider must not turn the job red
+      uses: the-pr-agent/pr-agent@main
+      env:
+        GITHUB_TOKEN: ${{ inputs.bot-token != '' && inputs.bot-token || inputs.github-token }}
+        config.model: ${{ inputs.model }}
+        config.fallback_models: ${{ inputs.fallback-models != '[]' && inputs.fallback-models || (inputs.provider == 'gemini' && '["gemini/gemini-3.7-flash", "gemini/gemini-3.5-flash"]' || '[]') }}
         config.custom_model_max_tokens: '200000'
         GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ inputs.provider == 'gemini' && inputs.api-key || '' }}
         ANTHROPIC.KEY: ${{ inputs.provider == 'anthropic' && inputs.api-key || '' }}
@@ -116,14 +145,14 @@ runs:
         github_action_config.auto_improve: 'false'
 
     - name: Report if the AI was unavailable
-      if: steps.requested.outputs.run == 'true' && steps.pragent.outcome == 'failure'
+      if: steps.requested.outputs.run == 'true' && steps.pragent.outcome == 'failure' && steps.pragent_retry.outcome != 'success'
       shell: bash
       run: |
-        echo "::warning title=AI review::The AI provider did not answer (busy, rate limit or wrong key). See the PR-Agent step log, then ask again."
+        echo "::warning title=AI review::The AI provider did not answer, also after a retry and the fallback models (busy, rate limit or wrong key). See the PR-Agent step logs; remove and add the ai-review label again later."
 
     - name: Record the review and close the request
       id: done
-      if: steps.requested.outputs.run == 'true' && steps.pragent.outcome == 'success'
+      if: steps.requested.outputs.run == 'true' && (steps.pragent.outcome == 'success' || steps.pragent_retry.outcome == 'success')
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
